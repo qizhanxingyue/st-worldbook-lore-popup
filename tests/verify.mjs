@@ -9,6 +9,9 @@ import {
   buildLoreDatabase,
   prepareEntryContent,
   parseEntryTitle,
+  compareSemver,
+  buildWorldviewSummary,
+  formatWorldviewMarkdown,
 } from '../engine.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -206,4 +209,81 @@ console.log('\n=== 3. 千条世界书（含 50 字超长标题）+ 百层 5 万�
   console.log(`新版 AliasTrie 全量扫描耗时: ${trieScanMs.toFixed(2)} ms`);
   console.log(`原版 slice 循环全量扫描耗时: ${legacyScanMs.toFixed(2)} ms（提速约 ${(legacyScanMs / Math.max(0.1, trieScanMs)).toFixed(1)} 倍）`);
   assert.ok(trieScanMs < 80, '5 万字 + 3000 词扫描应在几十毫秒内完成');
+}
+
+console.log('\n=== 4. 零 AI 世界观自动分类、简详双版提炼与版本号比较测试 ===');
+{
+  assert.equal(compareSemver('1.1.0', '1.0.1'), 1);
+  assert.equal(compareSemver('1.1.0', '1.1.0'), 0);
+  assert.equal(compareSemver('1.0.9', '1.1.0'), -1);
+
+  const sampleRaw = [
+    normalizeRawEntry({
+      uid: 1,
+      comment: '低语凋零与世界法则',
+      key: ['低语凋零'],
+      constant: true,
+      content: '千年前神战遗留的异常侵蚀力量体系，魔族无净化手段，一旦狂化破坏力极强。',
+    }, '主书', 0),
+    normalizeRawEntry({
+      uid: 2,
+      comment: '魔界地理',
+      key: ['人魔边境', '极夜城'],
+      constant: false,
+      content: '人魔边境:\n- 位置: 大陆中南部，人类疆域与魔界之间\n- 地形: 荒原/枯林/旧战场废墟\n- 缓冲区: 近年因低语凋零威胁设立',
+    }, '主书', 1),
+    normalizeRawEntry({
+      uid: 3,
+      comment: '圣火教会',
+      key: ['教会外务部'],
+      constant: false,
+      content: '- 首领：当代教皇\n- 总部：圣光大圣堂\n- 下辖：裁判所与教会外务部，统辖北方诸国教区。',
+    }, '主书', 2),
+    normalizeRawEntry({
+      uid: 4,
+      comment: '【彼方】NPC明细·洛迦',
+      key: ['洛迦'],
+      constant: false,
+      content: '- 身份：魔界边防将军\n- 外貌：银发金瞳，常穿深黑军礼服\n- 性格：冷峻果决，行事干脆利落。\n禁止代替{{user}}说话或替玩家做决定。',
+    }, '聊天书', 3),
+    normalizeRawEntry({
+      uid: 5,
+      comment: '[InitVar] 变量初始化',
+      key: ['时间'],
+      constant: true,
+      content: '{"时间":"黄昏"}',
+    }, '主书', 4),
+    normalizeRawEntry({
+      uid: 6,
+      comment: '系统规则',
+      key: ['规则'],
+      constant: true,
+      content: '每次回复必须保持第三人称叙事，禁止扮演玩家。',
+    }, '主书', 5),
+  ];
+
+  const db = buildLoreDatabase(sampleRaw, {}, 'char::wv');
+  const summary = buildWorldviewSummary(db.entries, { userName: '旅人', charName: '圣者卡' });
+
+  assert.equal(summary.includedCount, 4, '应保留 4 条真实世界观设定');
+  assert.equal(summary.excludedSystemCount, 2, '应自动剔除 [InitVar] 与 系统规则 2 条非世界观指令');
+
+  const byCat = Object.fromEntries(summary.categories.map(c => [c.key, c.items]));
+  assert.ok(byCat.world?.some(i => i.title.includes('低语凋零')), '力量体系/世界设定应归入 world');
+  assert.ok(byCat.geography?.some(i => i.title === '魔界地理'), '纯分点列表的魔界地理应归入 geography');
+  assert.ok(byCat.faction?.some(i => i.title === '圣火教会'), '圣火教会应归入 faction');
+  assert.ok(byCat.character?.some(i => i.title.includes('洛迦')), 'NPC 明细应归入 character');
+
+  const geoItem = byCat.geography.find(i => i.title === '魔界地理');
+  assert.ok(geoItem.brief.includes('位置') && geoItem.brief.includes('地形'), '纯分点列表应自动串联核心要点生成简明摘要');
+
+  const charItem = byCat.character.find(i => i.title.includes('洛迦'));
+  assert.ok(!charItem.detailText.includes('禁止代替'), '世界观详细版应自动剔除末尾混入的扮演控制指令行');
+
+  const mdBrief = formatWorldviewMarkdown(summary, 'brief');
+  const mdDetail = formatWorldviewMarkdown(summary, 'detailed');
+  assert.ok(mdBrief.includes('简明版') && mdBrief.includes('## 地理与场景'), '简明版 Markdown 导出结构应完整');
+  assert.ok(mdDetail.includes('详细版') && mdDetail.includes('### 魔界地理'), '详细版 Markdown 导出结构应完整');
+
+  console.log('PASS: 零 AI 世界观自动分类、简明摘要抽取、提示词剔除与 Markdown 导出全部通过。');
 }

@@ -9,5 +9,6 @@ Desktop.ini
 node_modules/
 *.log
 
-# Local handoff note (kept locally, not pushed to public extension repo)
+# Local handoff note & local version backups (kept locally, not pushed to public extension repo)
 NEXT.md
+backups/

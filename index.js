@@ -18,11 +18,16 @@ import {
   buildLoreDatabase,
   prepareEntryContent,
   trimQuotes,
+  buildWorldviewSummary,
+  formatWorldviewMarkdown,
+  compareSemver,
 } from './engine.js';
 
 const OVERLAY_ID = 'wblp-overlay';
 const SETTINGS_PANEL_ID = 'wblp-extension-settings';
 const GLOBAL_API_NAME = 'WorldbookLorePopup';
+const REPO_HOMEPAGE = 'https://github.com/qizhanxingyue/st-worldbook-lore-popup';
+const RAW_MANIFEST_BASE = 'https://raw.githubusercontent.com/qizhanxingyue/st-worldbook-lore-popup';
 // 跳过代码块、按钮、链接、输入框，以及原版单卡脚本已包裹的 [data-wb-lore-link]（和平共处不重包）
 const SKIP_SELECTOR = [
   'script', 'style', 'noscript', 'pre', 'code', 'textarea', 'select', 'option',
@@ -62,12 +67,24 @@ const state = {
   observer: null,
   observedRoot: null,
   reloadSeq: 0,
+  updater: {
+    discovered: false,
+    folderName: EXTENSION_ID,
+    isGlobal: false,
+    autoChecked: false,
+    status: 'idle',        // 'idle' | 'checking' | 'up-to-date' | 'update-available' | 'updating' | 'updated-need-reload' | 'not-git' | 'error'
+    remoteVersion: '',
+    shortHash: '',
+    branch: 'main',
+    message: '',
+  },
   modal: {
     overlay: null,
     dialog: null,
     kickerEl: null,
     backBtn: null,
     rawToggleBtn: null,
+    wvBtn: null,
     dirBtn: null,
     closeBtn: null,
     titleEl: null,
@@ -79,12 +96,15 @@ const state = {
     isOpen: false,
     prevOverflow: '',
     vpCleanup: null,
-    viewMode: 'entry',     // 'entry' | 'chooser' | 'directory'
+    viewMode: 'entry',     // 'entry' | 'chooser' | 'directory' | 'worldview'
     currentEntryId: null,
     showingRaw: false,
-    historyStack: [],      // entryId[]
+    historyStack: [],      // (entryId | '::directory' | '::worldview')[]
     dirFilter: 'all',      // 'all' | 'active' | 'muted' | 'constant' | 'selective'
     dirQuery: '',
+    wvMode: 'brief',       // 'brief' | 'detailed'
+    wvCategory: 'all',
+    wvQuery: '',
   },
 };
 
@@ -406,8 +426,9 @@ function rebuildDatabaseAndRelink() {
   state.db = buildLoreDatabase(state.rawEntries, settings, state.currentCardKey);
   updateSettingsPanelUI();
   relinkAllMessages();
-  if (state.modal.isOpen && state.modal.viewMode === 'directory') {
-    renderDirectoryView();
+  if (state.modal.isOpen) {
+    if (state.modal.viewMode === 'directory') renderDirectoryView();
+    else if (state.modal.viewMode === 'worldview') renderWorldviewView();
   }
 }
 
@@ -752,9 +773,14 @@ function ensureModal() {
   backBtn.textContent = '← 返回';
   backBtn.hidden = true;
   backBtn.addEventListener('click', () => {
-    const prevId = state.modal.historyStack.pop();
-    if (prevId && state.db.entryMap.has(prevId)) {
-      showEntryById(prevId, state.modal.opener, false);
+    const prevTarget = state.modal.historyStack.pop();
+    if (!prevTarget) return;
+    if (prevTarget === '::worldview') {
+      openWorldviewModal(state.modal.opener);
+    } else if (prevTarget === '::directory') {
+      openDirectoryModal(state.modal.opener);
+    } else if (state.db.entryMap.has(prevTarget)) {
+      showEntryById(prevTarget, state.modal.opener, false);
     }
   });
 
@@ -770,11 +796,25 @@ function ensureModal() {
     }
   });
 
+  const wvBtn = document.createElement('button');
+  wvBtn.type = 'button';
+  wvBtn.className = 'wblp-action-btn';
+  wvBtn.textContent = '世界观';
+  wvBtn.addEventListener('click', () => {
+    if (state.modal.viewMode === 'entry' && state.modal.currentEntryId) {
+      state.modal.historyStack.push(state.modal.currentEntryId);
+    }
+    openWorldviewModal(state.modal.opener);
+  });
+
   const dirBtn = document.createElement('button');
   dirBtn.type = 'button';
   dirBtn.className = 'wblp-action-btn';
-  dirBtn.textContent = '档案目录';
+  dirBtn.textContent = '目录';
   dirBtn.addEventListener('click', () => {
+    if (state.modal.viewMode === 'entry' && state.modal.currentEntryId) {
+      state.modal.historyStack.push(state.modal.currentEntryId);
+    }
     openDirectoryModal(state.modal.opener);
   });
 
@@ -785,7 +825,7 @@ function ensureModal() {
   closeBtn.textContent = '×';
   closeBtn.addEventListener('click', () => closeModal());
 
-  actions.append(backBtn, rawToggleBtn, dirBtn, closeBtn);
+  actions.append(backBtn, rawToggleBtn, wvBtn, dirBtn, closeBtn);
   headTop.append(kicker, actions);
 
   const titleEl = document.createElement('h2');
@@ -841,6 +881,7 @@ function ensureModal() {
     kickerEl: kicker,
     backBtn,
     rawToggleBtn,
+    wvBtn,
     dirBtn,
     closeBtn,
     titleEl,
@@ -1125,6 +1166,7 @@ function showEntryById(entryId, opener, pushCurrentToHistory = false) {
   m.kickerEl.title = entry.bookName || '';
 
   m.backBtn.hidden = m.historyStack.length === 0;
+  m.wvBtn.hidden = false;
   m.dirBtn.hidden = false;
   m.titleEl.textContent = entry.title;
 
@@ -1156,6 +1198,7 @@ function openChooserModal(alias, candidateIds, opener) {
   m.currentEntryId = null;
   m.backBtn.hidden = m.historyStack.length === 0;
   m.rawToggleBtn.hidden = true;
+  m.wvBtn.hidden = false;
   m.dirBtn.hidden = false;
 
   m.kickerEl.textContent = '同名档案选择';
@@ -1254,6 +1297,7 @@ function renderDirectoryView() {
   m.subtitleEl.hidden = false;
   m.backBtn.hidden = m.historyStack.length === 0;
   m.rawToggleBtn.hidden = true;
+  m.wvBtn.hidden = false;
   m.dirBtn.hidden = true;
 
   m.bodyEl.textContent = '';
@@ -1331,6 +1375,7 @@ function renderDirectoryView() {
       mainBtn.className = 'wblp-dir-main';
       mainBtn.setAttribute('title', '点击查阅该条目正文');
       mainBtn.addEventListener('click', () => {
+        m.historyStack.push('::directory');
         showEntryById(entry.id, m.opener, false);
       });
 
@@ -1426,6 +1471,592 @@ function openDirectoryModal(opener = null) {
   renderDirectoryView();
 }
 
+/* ---------- 零 AI 纯本地《世界观总结》（简明版 / 详细版）视图 ---------- */
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
+function renderWorldviewView() {
+  const m = state.modal;
+  if (!m.bodyEl) return;
+
+  const identity = resolveCurrentCardIdentity();
+  const summary = buildWorldviewSummary(state.db.entries, {
+    userName: identity.userName,
+    charName: identity.charName,
+  });
+
+  m.kickerEl.textContent = `世界观总结 · ${state.currentCardLabel}`;
+  m.titleEl.textContent = m.wvMode === 'detailed' ? '世界观设定汇编（详细版）' : '世界观设定导览（简明版）';
+  m.subtitleEl.textContent = summary.includedCount
+    ? `纯本地零 AI 提炼：共整理 ${summary.includedCount} 条世界观设定，归为 ${summary.categories.length} 类` +
+      (summary.excludedSystemCount ? `（已自动剔除 ${summary.excludedSystemCount} 条代码/规则指令）` : '')
+    : '当前暂无可提炼的世界观设定条目。';
+  m.subtitleEl.hidden = false;
+
+  m.backBtn.hidden = m.historyStack.length === 0;
+  m.rawToggleBtn.hidden = true;
+  m.wvBtn.hidden = true;
+  m.dirBtn.hidden = false;
+
+  m.bodyEl.textContent = '';
+
+  // 若选中的分类在新卡中不存在，重置回全部
+  if (m.wvCategory !== 'all' && !summary.categories.some(c => c.key === m.wvCategory)) {
+    m.wvCategory = 'all';
+  }
+
+  const toolbar = document.createElement('div');
+  toolbar.className = 'wblp-wv-toolbar';
+
+  const topRow = document.createElement('div');
+  topRow.className = 'wblp-wv-toprow';
+
+  const segGroup = document.createElement('div');
+  segGroup.className = 'wblp-seg-group';
+  for (const [modeKey, modeLabel] of [['brief', '简明版'], ['detailed', '详细版']]) {
+    const segBtn = document.createElement('button');
+    segBtn.type = 'button';
+    segBtn.className = 'wblp-seg-btn';
+    segBtn.setAttribute('aria-pressed', m.wvMode === modeKey ? 'true' : 'false');
+    segBtn.textContent = modeLabel;
+    segBtn.addEventListener('click', () => {
+      if (m.wvMode === modeKey) return;
+      m.wvMode = modeKey;
+      renderWorldviewView();
+    });
+    segGroup.appendChild(segBtn);
+  }
+
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'wblp-toggle-btn';
+  copyBtn.textContent = '复制总结';
+  copyBtn.addEventListener('click', async () => {
+    const md = formatWorldviewMarkdown(summary, m.wvMode);
+    const ok = await copyTextToClipboard(md);
+    copyBtn.textContent = ok ? '已复制 ✓' : '复制失败';
+    setTimeout(() => { copyBtn.textContent = '复制总结'; }, 1600);
+  });
+
+  topRow.append(segGroup, copyBtn);
+
+  const searchInput = document.createElement('input');
+  searchInput.type = 'search';
+  searchInput.className = 'wblp-dir-search';
+  searchInput.placeholder = '搜索世界观词条、关联词或设定描述…';
+  searchInput.value = m.wvQuery || '';
+
+  const filterRow = document.createElement('div');
+  filterRow.className = 'wblp-dir-filters';
+
+  const catFilters = [
+    ['all', `全部类别 (${summary.includedCount})`],
+    ...summary.categories.map(c => [c.key, `${c.shortLabel} (${c.items.length})`]),
+  ];
+  for (const [catKey, catLabel] of catFilters) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'wblp-chip';
+    chip.setAttribute('aria-pressed', m.wvCategory === catKey ? 'true' : 'false');
+    chip.textContent = catLabel;
+    chip.addEventListener('click', () => {
+      m.wvCategory = catKey;
+      renderWorldviewView();
+    });
+    filterRow.appendChild(chip);
+  }
+
+  toolbar.append(topRow, searchInput, filterRow);
+
+  const contentWrap = document.createElement('div');
+
+  const renderSections = () => {
+    contentWrap.textContent = '';
+    if (!summary.includedCount) {
+      const empty = document.createElement('div');
+      empty.className = 'wblp-empty';
+      empty.textContent = '当前角色/会话暂未检测到可归纳的世界书设定。';
+      contentWrap.appendChild(empty);
+      return;
+    }
+
+    const q = (m.wvQuery || '').trim().toLowerCase();
+    const matchedGroups = [];
+    let totalVisible = 0;
+
+    for (const cat of summary.categories) {
+      if (m.wvCategory !== 'all' && cat.key !== m.wvCategory) continue;
+      const items = q
+        ? cat.items.filter(it =>
+          it.title.toLowerCase().includes(q) ||
+          it.brief.toLowerCase().includes(q) ||
+          it.detailText.toLowerCase().includes(q) ||
+          it.keywords.some(k => k.toLowerCase().includes(q))
+        )
+        : cat.items;
+      if (items.length) {
+        matchedGroups.push({ ...cat, items });
+        totalVisible += items.length;
+      }
+    }
+
+    if (!matchedGroups.length) {
+      const empty = document.createElement('div');
+      empty.className = 'wblp-empty';
+      empty.textContent = '没有找到匹配该搜索词的世界观设定。';
+      contentWrap.appendChild(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    let globalIndex = 0;
+    // 详细版在条目极多时（> 20 条）仅默认展开前 14 条，其余点击即懒渲染展开，防止超大世界书在手机上一次性排版卡顿
+    const autoCollapseThreshold = totalVisible > 20 ? 14 : Infinity;
+
+    for (const group of matchedGroups) {
+      const sec = document.createElement('section');
+      sec.className = 'wblp-wv-section';
+
+      const head = document.createElement('h3');
+      head.className = 'wblp-wv-cat-head';
+      const headTitle = document.createElement('span');
+      headTitle.textContent = group.label;
+      const headCount = document.createElement('span');
+      headCount.className = 'wblp-wv-cat-count';
+      headCount.textContent = `${group.items.length} 条`;
+      head.append(headTitle, headCount);
+      sec.appendChild(head);
+
+      const list = document.createElement('div');
+      list.className = 'wblp-wv-list';
+
+      for (const item of group.items) {
+        globalIndex++;
+        if (m.wvMode === 'brief') {
+          const card = document.createElement('button');
+          card.type = 'button';
+          card.className = 'wblp-wv-brief-card';
+          card.setAttribute('title', '点击查阅该设定完整原文');
+          card.addEventListener('click', () => {
+            m.historyStack.push('::worldview');
+            showEntryById(item.id, m.opener, false);
+          });
+
+          const titleRow = document.createElement('div');
+          titleRow.className = 'wblp-dir-title-row';
+
+          const lamp = document.createElement('span');
+          lamp.className = `wblp-lamp ${item.strategyType === 'constant' ? 'is-constant' : 'is-selective'}`;
+          const nameEl = document.createElement('span');
+          nameEl.className = 'wblp-dir-name';
+          nameEl.textContent = item.title;
+          titleRow.append(lamp, nameEl);
+
+          for (const kw of item.keywords.slice(0, 3)) {
+            const tag = document.createElement('span');
+            tag.className = 'wblp-dir-tag';
+            tag.textContent = kw;
+            titleRow.appendChild(tag);
+          }
+
+          const briefEl = document.createElement('div');
+          briefEl.className = 'wblp-wv-brief-text';
+          briefEl.textContent = item.brief;
+
+          card.append(titleRow, briefEl);
+          list.appendChild(card);
+        } else {
+          const startCollapsed = globalIndex > autoCollapseThreshold;
+          const card = document.createElement('div');
+          card.className = `wblp-wv-detail-card${startCollapsed ? ' is-collapsed' : ''}`;
+
+          const cardHead = document.createElement('div');
+          cardHead.className = 'wblp-wv-detail-head';
+
+          const titleRow = document.createElement('div');
+          titleRow.className = 'wblp-dir-title-row';
+          const lamp = document.createElement('span');
+          lamp.className = `wblp-lamp ${item.strategyType === 'constant' ? 'is-constant' : 'is-selective'}`;
+          const nameEl = document.createElement('span');
+          nameEl.className = 'wblp-dir-name';
+          nameEl.textContent = item.title;
+          titleRow.append(lamp, nameEl);
+          for (const kw of item.keywords.slice(0, 2)) {
+            const tag = document.createElement('span');
+            tag.className = 'wblp-dir-tag';
+            tag.textContent = kw;
+            titleRow.appendChild(tag);
+          }
+
+          const openBtn = document.createElement('button');
+          openBtn.type = 'button';
+          openBtn.className = 'wblp-wv-open-link';
+          openBtn.textContent = startCollapsed ? '展开详情' : '单页查看';
+
+          const cardBody = document.createElement('div');
+          cardBody.className = 'wblp-wv-detail-body';
+          let rendered = false;
+          const ensureBodyRendered = () => {
+            if (rendered) return;
+            rendered = true;
+            renderRichLoreText(cardBody, item.detailText, item.id);
+          };
+          if (!startCollapsed) ensureBodyRendered();
+
+          cardHead.addEventListener('click', ev => {
+            if (closestFromTarget(ev.target, '.wblp-wv-open-link') && !card.classList.contains('is-collapsed')) {
+              ev.stopPropagation();
+              m.historyStack.push('::worldview');
+              showEntryById(item.id, m.opener, false);
+              return;
+            }
+            const willExpand = card.classList.contains('is-collapsed');
+            if (willExpand) {
+              ensureBodyRendered();
+              card.classList.remove('is-collapsed');
+              openBtn.textContent = '单页查看';
+            } else {
+              card.classList.add('is-collapsed');
+              openBtn.textContent = '展开详情';
+            }
+          });
+
+          cardHead.append(titleRow, openBtn);
+          card.append(cardHead, cardBody);
+          list.appendChild(card);
+        }
+      }
+
+      sec.appendChild(list);
+      frag.appendChild(sec);
+    }
+
+    contentWrap.appendChild(frag);
+  };
+
+  searchInput.addEventListener('input', () => {
+    m.wvQuery = searchInput.value;
+    renderSections();
+  });
+
+  m.bodyEl.append(toolbar, contentWrap);
+  renderSections();
+  m.bodyEl.scrollTop = 0;
+
+  m.footLeftEl.textContent = m.wvMode === 'brief'
+    ? '点击任意词条卡片可直接阅读完整原文；零 AI 纯本地提炼，不耗任何 Token。'
+    : '详细版保留结构化要点与关联词互跳；点击卡片标题栏可折叠或展开。';
+  m.footRightEl.textContent = `共 ${summary.includedCount} 条设定`;
+  syncModalViewport();
+}
+
+function openWorldviewModal(opener = null, preferredMode = null) {
+  openModalShell(opener);
+  if (preferredMode === 'brief' || preferredMode === 'detailed') {
+    state.modal.wvMode = preferredMode;
+  }
+  state.modal.viewMode = 'worldview';
+  state.modal.currentEntryId = null;
+  renderWorldviewView();
+}
+
+/* ==================== 扩展版本检测与面板内一键更新（对接酒馆原生接口） ==================== */
+
+function getAuthHeaders() {
+  const ctx = getSTContext();
+  return {
+    ...(ctx && typeof ctx.getRequestHeaders === 'function' ? ctx.getRequestHeaders() : {}),
+    'Content-Type': 'application/json',
+  };
+}
+
+async function discoverSelfExtension() {
+  if (state.updater.discovered) return state.updater;
+  const headers = getAuthHeaders();
+
+  // 先尝试从页面已挂载的 <link> / <script> URL 中嗅探真实文件夹名
+  let domHintFolder = '';
+  try {
+    const assets = document.querySelectorAll('link[href*="/extensions/third-party/"], script[src*="/extensions/third-party/"]');
+    for (const el of assets) {
+      const url = el.getAttribute('href') || el.getAttribute('src') || '';
+      const m = /\/extensions\/third-party\/([^/?#]+)\/(?:index\.js|style\.css)/i.exec(url);
+      if (m && m[1] && m[1].toLowerCase().includes('lore-popup')) {
+        domHintFolder = decodeURIComponent(m[1]);
+        break;
+      }
+    }
+  } catch {}
+
+  try {
+    const resp = await fetch('/api/extensions/discover', { method: 'GET', headers });
+    if (resp.ok) {
+      const list = await resp.json();
+      if (Array.isArray(list)) {
+        const candidates = [EXTENSION_ID, domHintFolder, 'worldbook-lore-popup'].filter(Boolean);
+        let hit = null;
+        for (const folder of candidates) {
+          hit = list.find(item => item && (item.name === `third-party/${folder}` || item.name === folder));
+          if (hit) break;
+        }
+        // 若用户克隆时自定义了文件夹名，则核对第三方扩展的 manifest.homePage
+        if (!hit) {
+          const thirdParties = list.filter(item => item && typeof item.name === 'string' && item.name.startsWith('third-party/'));
+          for (const item of thirdParties) {
+            try {
+              const mResp = await fetch(`/scripts/extensions/${item.name}/manifest.json`);
+              if (mResp.ok) {
+                const mJson = await mResp.json();
+                if (mJson && mJson.homePage === REPO_HOMEPAGE) {
+                  hit = item;
+                  break;
+                }
+              }
+            } catch {}
+          }
+        }
+        if (hit && typeof hit.name === 'string') {
+          state.updater.folderName = hit.name.replace(/^third-party\//, '');
+          state.updater.isGlobal = hit.type === 'global';
+          state.updater.discovered = true;
+          return state.updater;
+        }
+      }
+    }
+  } catch {}
+
+  if (domHintFolder) state.updater.folderName = domHintFolder;
+  return state.updater;
+}
+
+async function fetchRemoteManifestVersion(branch = 'main') {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 3800) : null;
+  try {
+    const url = `${RAW_MANIFEST_BASE}/${encodeURIComponent(branch || 'main')}/manifest.json?t=${Date.now()}`;
+    const resp = await fetch(url, controller ? { signal: controller.signal, cache: 'no-store' } : { cache: 'no-store' });
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data && typeof data.version === 'string') return data.version.trim();
+    }
+  } catch {} finally {
+    if (timer) clearTimeout(timer);
+  }
+  return '';
+}
+
+async function checkExtensionUpdate(manual = false) {
+  const u = state.updater;
+  if (u.status === 'checking' || u.status === 'updating') return u;
+
+  u.status = 'checking';
+  u.message = '正在检查 GitHub 更新…';
+  updateUpdaterUI();
+
+  await discoverSelfExtension();
+
+  try {
+    const resp = await fetch('/api/extensions/version', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({
+        extensionName: u.folderName,
+        global: u.isGlobal,
+      }),
+    });
+
+    if (!resp.ok) {
+      const remoteVer = await fetchRemoteManifestVersion('main');
+      if (remoteVer && compareSemver(remoteVer, EXTENSION_VERSION) > 0) {
+        u.status = 'not-git';
+        u.remoteVersion = remoteVer;
+        u.message = `发现新版本 v${remoteVer}（当前环境不支持自动拉取，请手动更新）`;
+      } else {
+        u.status = manual ? 'error' : 'idle';
+        u.message = manual ? `检查失败（状态码 ${resp.status}）` : '';
+      }
+      updateUpdaterUI();
+      return u;
+    }
+
+    const data = await resp.json();
+    const branch = (data && data.currentBranchName) || 'main';
+    const commitHash = String((data && data.currentCommitHash) || '');
+    u.branch = branch;
+    u.shortHash = commitHash ? commitHash.slice(0, 7) : '';
+
+    // 手动复制文件夹安装（无 .git 仓库记录）
+    if (!commitHash) {
+      const remoteVer = await fetchRemoteManifestVersion('main');
+      u.remoteVersion = remoteVer;
+      if (remoteVer && compareSemver(remoteVer, EXTENSION_VERSION) > 0) {
+        u.status = 'not-git';
+        u.message = `发现新版本 v${remoteVer}（当前为手动文件夹安装，请用 GitHub 链接安装或手动覆盖）`;
+      } else {
+        u.status = 'not-git';
+        u.message = `当前 v${EXTENSION_VERSION}（本地文件夹安装）`;
+      }
+      updateUpdaterUI();
+      return u;
+    }
+
+    if (data && data.isUpToDate === false) {
+      const remoteVer = await fetchRemoteManifestVersion(branch);
+      u.remoteVersion = remoteVer;
+      u.status = 'update-available';
+      u.message = (remoteVer && remoteVer !== EXTENSION_VERSION)
+        ? `发现新版本 v${remoteVer}（当前 v${EXTENSION_VERSION}），可一键更新`
+        : `GitHub 仓库有新提交可更新（当前 v${EXTENSION_VERSION}）`;
+    } else {
+      u.status = 'up-to-date';
+      u.message = `当前 v${EXTENSION_VERSION}${u.shortHash ? ` (#${u.shortHash})` : ''} · 已是最新`;
+    }
+  } catch {
+    u.status = manual ? 'error' : 'idle';
+    u.message = manual ? '检查更新失败，请确认酒馆后台与网络连接正常' : '';
+  }
+
+  updateUpdaterUI();
+  return u;
+}
+
+async function performExtensionUpdate() {
+  const u = state.updater;
+  if (u.status === 'updating') return;
+
+  u.status = 'updating';
+  u.message = '正在从 GitHub 拉取最新代码…';
+  updateUpdaterUI();
+
+  await discoverSelfExtension();
+
+  try {
+    const resp = await fetch('/api/extensions/update', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({
+        extensionName: u.folderName,
+        global: u.isGlobal,
+      }),
+    });
+
+    if (resp.status === 403) {
+      u.status = 'error';
+      u.message = '更新被拒绝：全局扩展目录需要酒馆管理员账号权限。';
+      updateUpdaterUI();
+      return;
+    }
+
+    if (!resp.ok) {
+      u.status = 'error';
+      u.message = `更新失败（状态码 ${resp.status}），可在酒馆服务端终端查看 Git 日志。`;
+      updateUpdaterUI();
+      return;
+    }
+
+    const data = await resp.json();
+    if (data && data.shortCommitHash) u.shortHash = data.shortCommitHash;
+    u.status = 'updated-need-reload';
+    u.message = `已更新至最新代码${u.shortHash ? ` (#${u.shortHash})` : ''}，刷新网页即可生效！`;
+    try {
+      if (globalThis.toastr && typeof globalThis.toastr.success === 'function') {
+        globalThis.toastr.success('世界书档案弹层已更新完成，请刷新页面生效。');
+      }
+    } catch {}
+  } catch {
+    u.status = 'error';
+    u.message = '拉取更新时发生网络异常，请稍后重试。';
+  }
+
+  updateUpdaterUI();
+}
+
+function updateUpdaterUI() {
+  const root = document.getElementById(SETTINGS_PANEL_ID);
+  if (!root) return;
+  const u = state.updater;
+  const badge = root.querySelector('#wblp-drawer-update-badge');
+  const bar = root.querySelector('#wblp-update-bar');
+  const textEl = root.querySelector('#wblp-update-text');
+  const checkBtn = root.querySelector('#wblp-btn-check-update');
+  const doBtn = root.querySelector('#wblp-btn-do-update');
+  const reloadPageBtn = root.querySelector('#wblp-btn-reload-page');
+
+  if (badge) {
+    if (u.status === 'update-available') {
+      badge.hidden = false;
+      badge.className = 'wblp-update-badge';
+      badge.textContent = u.remoteVersion && u.remoteVersion !== EXTENSION_VERSION
+        ? `有新版 v${u.remoteVersion}`
+        : '有新版本';
+    } else if (u.status === 'updated-need-reload') {
+      badge.hidden = false;
+      badge.className = 'wblp-update-badge is-ready';
+      badge.textContent = '待刷新';
+    } else {
+      badge.hidden = true;
+    }
+  }
+
+  if (bar) {
+    bar.classList.toggle('has-update', u.status === 'update-available');
+    bar.classList.toggle('is-updated', u.status === 'updated-need-reload');
+  }
+
+  if (textEl) {
+    textEl.textContent = u.message || `当前版本 v${EXTENSION_VERSION}`;
+  }
+
+  if (checkBtn) {
+    const showCheck = u.status !== 'updating' && u.status !== 'updated-need-reload';
+    checkBtn.hidden = !showCheck;
+    checkBtn.disabled = u.status === 'checking';
+    checkBtn.value = u.status === 'checking' ? '检查中…' : '检查更新';
+  }
+
+  if (doBtn) {
+    const showUpdate = u.status === 'update-available' || u.status === 'updating';
+    doBtn.hidden = !showUpdate;
+    doBtn.disabled = u.status === 'updating';
+    doBtn.value = u.status === 'updating' ? '正在更新…' : '立即更新';
+  }
+
+  if (reloadPageBtn) {
+    reloadPageBtn.hidden = u.status !== 'updated-need-reload';
+  }
+}
+
+function scheduleAutoUpdateCheck() {
+  if (state.updater.autoChecked) return;
+  state.updater.autoChecked = true;
+  const t = setTimeout(() => {
+    state.timers.delete(t);
+    if (!state.running) return;
+    void checkExtensionUpdate(false);
+  }, 2400);
+  state.timers.add(t);
+}
+
 /* ==================== 酒馆扩展设置面板 UI ==================== */
 
 function mountSettingsPanel() {
@@ -1442,14 +2073,27 @@ function mountSettingsPanel() {
   wrapper.innerHTML = `
     <div class="inline-drawer">
       <div class="inline-drawer-toggle inline-drawer-header">
-        <b>世界书档案弹层</b>
+        <span class="wblp-drawer-title-wrap">
+          <b>世界书档案弹层</b>
+          <span class="wblp-ver-tag">v${EXTENSION_VERSION}</span>
+          <span id="wblp-drawer-update-badge" class="wblp-update-badge" hidden>有新版本</span>
+        </span>
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
       </div>
       <div class="inline-drawer-content">
+        <div id="wblp-update-bar" class="wblp-update-bar">
+          <span id="wblp-update-text">当前版本 v${EXTENSION_VERSION}</span>
+          <div class="wblp-update-actions">
+            <input id="wblp-btn-do-update" class="menu_button wblp-btn-highlight" type="button" value="立即更新" hidden />
+            <input id="wblp-btn-reload-page" class="menu_button wblp-btn-highlight" type="button" value="刷新页面生效" hidden />
+            <input id="wblp-btn-check-update" class="menu_button" type="button" value="检查更新" />
+          </div>
+        </div>
         <div id="wblp-status-summary" class="wblp-status-box">正在等待世界书加载…</div>
         <div class="wblp-btn-row">
-          <input id="wblp-btn-directory" class="menu_button" type="button" value="查阅档案 / 管理条目开关" />
-          <input id="wblp-btn-reload" class="menu_button" type="button" value="重新扫描世界书" />
+          <input id="wblp-btn-worldview" class="menu_button" type="button" value="世界观总结（简明 / 详细）" />
+          <input id="wblp-btn-directory" class="menu_button" type="button" value="查阅档案 / 条目开关" />
+          <input id="wblp-btn-reload" class="menu_button" type="button" value="重新扫描" />
         </div>
 
         <label class="wblp-check-item" style="margin-bottom:8px;font-weight:600;">
@@ -1532,8 +2176,12 @@ function mountSettingsPanel() {
 function bindSettingsPanelControls(root) {
   const byId = id => root.querySelector(`#${id}`);
 
+  byId('wblp-btn-worldview')?.addEventListener('click', () => openWorldviewModal(byId('wblp-btn-worldview')));
   byId('wblp-btn-directory')?.addEventListener('click', () => openDirectoryModal(byId('wblp-btn-directory')));
   byId('wblp-btn-reload')?.addEventListener('click', () => { void reloadWorldbooks(true); });
+  byId('wblp-btn-check-update')?.addEventListener('click', () => { void checkExtensionUpdate(true); });
+  byId('wblp-btn-do-update')?.addEventListener('click', () => { void performExtensionUpdate(); });
+  byId('wblp-btn-reload-page')?.addEventListener('click', () => { globalThis.location?.reload?.(); });
 
   const bindCheck = (id, applyFn, needReloadBooks = false) => {
     const el = byId(id);
@@ -1671,6 +2319,7 @@ function updateSettingsPanelUI() {
   setVal('wblp-card-aliases', profile.extraAliasesText);
   setVal('wblp-card-excludes', profile.excludedWordsText);
   setVal('wblp-global-excludes', settings.globalExcludedWords);
+  updateUpdaterUI();
 }
 
 /* ==================== 事件绑定、焦点管理与精准增量监听 ==================== */
@@ -1834,6 +2483,7 @@ function bindHostEvents() {
     mountSettingsPanel();
     observeChatContainer();
     void reloadWorldbooks(false);
+    scheduleAutoUpdateCheck();
   });
 
   addSTEvent(ev.CHAT_CHANGED || 'chat_id_changed', () => {
@@ -1874,6 +2524,7 @@ function startRuntime() {
   bindHostEvents();
   observeChatContainer();
   void reloadWorldbooks(false);
+  scheduleAutoUpdateCheck();
 
   // 兼容页面初次渲染延迟挂载 DOM 的情况
   const t = setTimeout(() => {
@@ -1936,7 +2587,9 @@ const publicApi = {
   reload: () => reloadWorldbooks(true),
   refresh: () => rebuildDatabaseAndRelink(),
   openDirectory: () => openDirectoryModal(null),
+  openWorldview: mode => openWorldviewModal(null, mode),
   openEntry: entryId => showEntryById(entryId, null, false),
+  checkUpdate: () => checkExtensionUpdate(true),
   getStats: () => ({ ...state.db.stats, books: state.loadedBooks.slice() }),
   destroy: () => stopRuntime(true),
 };

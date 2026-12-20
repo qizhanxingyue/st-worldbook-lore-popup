@@ -161,8 +161,10 @@ ${css}
       <span id="bench-output"></span>
     </div>
     <div class="sandbox-actions">
-      <button type="button" class="sb-btn" id="btn-sim-stream">模拟 AI 流式打字回复</button>
-      <button type="button" class="sb-btn" id="btn-sim-1000">一键压测：注入 1000 条世界书</button>
+      <button type="button" class="sb-btn" id="btn-sim-wv">打开零 AI 世界观总结</button>
+      <button type="button" class="sb-btn" id="btn-sim-upd">模拟检测到 GitHub 新版本</button>
+      <button type="button" class="sb-btn" id="btn-sim-stream">模拟 AI 流式打字</button>
+      <button type="button" class="sb-btn" id="btn-sim-1000">一键压测：1000 条世界书</button>
     </div>
   </div>
 
@@ -328,15 +330,55 @@ ${css}
         getContext: () => mockContext
       };
       window.__SANDBOX_BOOKS__ = mockBooks;
+      window.__SANDBOX_HAS_UPDATE__ = false;
 
       const realFetch = window.fetch ? window.fetch.bind(window) : null;
       window.fetch = async (url, opts) => {
-        if (String(url).includes('/api/worldinfo/get')) {
+        const u = String(url);
+        if (u.includes('/api/worldinfo/get')) {
           const body = JSON.parse(opts.body || '{}');
           const book = mockBooks[body.name] || { entries: {} };
           return {
             ok: true,
             async json() { return book; }
+          };
+        }
+        if (u.includes('/api/extensions/discover')) {
+          return {
+            ok: true,
+            async json() {
+              return [{ type: 'local', name: 'third-party/st-worldbook-lore-popup' }];
+            }
+          };
+        }
+        if (u.includes('/api/extensions/version')) {
+          return {
+            ok: true,
+            async json() {
+              return {
+                currentBranchName: 'main',
+                currentCommitHash: '0366f852788d950c5fa97284a42de5e1bce40d74',
+                isUpToDate: !window.__SANDBOX_HAS_UPDATE__,
+                remoteUrl: 'https://github.com/qizhanxingyue/st-worldbook-lore-popup.git'
+              };
+            }
+          };
+        }
+        if (u.includes('raw.githubusercontent.com') && u.includes('manifest.json')) {
+          return {
+            ok: true,
+            async json() {
+              return { version: window.__SANDBOX_HAS_UPDATE__ ? '1.2.0' : '1.1.0' };
+            }
+          };
+        }
+        if (u.includes('/api/extensions/update')) {
+          window.__SANDBOX_HAS_UPDATE__ = false;
+          return {
+            ok: true,
+            async json() {
+              return { shortCommitHash: '9a8b7c6', isUpToDate: true };
+            }
           };
         }
         return realFetch ? realFetch(url, opts) : { ok: false };
@@ -355,6 +397,15 @@ ${indexSrc}
   </script>
 
   <script>
+    document.getElementById('btn-sim-wv')?.addEventListener('click', () => {
+      window.WorldbookLorePopup.openWorldview('brief');
+    });
+
+    document.getElementById('btn-sim-upd')?.addEventListener('click', () => {
+      window.__SANDBOX_HAS_UPDATE__ = true;
+      void window.WorldbookLorePopup.checkUpdate();
+    });
+
     document.getElementById('btn-sim-stream')?.addEventListener('click', () => {
       const ctx = window.SillyTavern.getContext();
       const chat = document.getElementById('chat');

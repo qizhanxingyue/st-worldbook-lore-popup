@@ -9,7 +9,7 @@
  */
 
 export const EXTENSION_ID = 'st-worldbook-lore-popup';
-export const EXTENSION_VERSION = '1.0.1';
+export const EXTENSION_VERSION = '1.1.0';
 
 export const DEFAULT_SETTINGS = Object.freeze({
   enabled: true,
@@ -669,4 +669,338 @@ export function prepareEntryContent(rawContent, options = {}) {
     rawText: rawTrimmed,
     hasCleanedDiff: Boolean(cleaned && cleaned !== rawTrimmed),
   };
+}
+
+/* ==================== 版本号比较与零 AI 世界观总结引擎 ==================== */
+
+export function compareSemver(verA, verB) {
+  const parse = v => {
+    const m = /^v?(\d+)\.(\d+)\.(\d+)/i.exec(String(v || '').trim());
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  };
+  const a = parse(verA);
+  const b = parse(verB);
+  if (!a || !b) return 0;
+  for (let i = 0; i < 3; i++) {
+    if (a[i] > b[i]) return 1;
+    if (a[i] < b[i]) return -1;
+  }
+  return 0;
+}
+
+export const WORLDVIEW_CATEGORIES = Object.freeze([
+  { key: 'world', label: '世界背景与法则', shortLabel: '世界背景' },
+  { key: 'geography', label: '地理与场景', shortLabel: '地理场景' },
+  { key: 'faction', label: '势力与组织', shortLabel: '势力组织' },
+  { key: 'character', label: '人物与角色', shortLabel: '人物角色' },
+  { key: 'species_item', label: '种族与事物', shortLabel: '种族事物' },
+  { key: 'other', label: '其他设定', shortLabel: '其他设定' },
+]);
+
+const ROLEPLAY_META_LINE_RE = /(?:禁止扮演|禁止代替|不要代写|不要替.+?(?:说话|发言|决定|行动)|每次回复(?:必须|需)|输出格式要求|状态栏渲染|严格遵守以下规则|作为AI|扮演注意事项|OOC[:：]|思维链)/i;
+const EXTRA_SYSTEM_TITLE_RE = /(?:文风|写作要求|叙事规范|字数限制|回复格式|视角规范|人称要求|防OOC|指令|提示词|prompt|guideline|instruction)/i;
+
+function stripRoleplayMetaLines(text) {
+  const lines = String(text || '').split('\n');
+  const kept = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed && ROLEPLAY_META_LINE_RE.test(trimmed) && trimmed.length < 160) {
+      continue;
+    }
+    kept.push(line);
+  }
+  return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * 纯本地多维特征打分，将单条世界书归入 6 大分类之一
+ */
+export function classifyLoreEntry(entry, cleanedText = '') {
+  const cat = String(entry?.category || '').trim();
+  const title = String(entry?.display || entry?.fullName || '').trim();
+  const body = String(cleanedText || entry?.content || '').slice(0, 1800);
+
+  const scores = {
+    world: 0,
+    geography: 0,
+    faction: 0,
+    character: 0,
+    species_item: 0,
+  };
+
+  // 1. 标题显式分类前缀（高权重）
+  if (cat) {
+    if (/^(?:人物|角色|女主|男主|配角|核心人物|主要人物|重要人物|npc)$/i.test(cat)) scores.character += 9;
+    else if (/^(?:地点|地区|区域|场景|地图|地名|建筑|据点|地理|region)$/i.test(cat)) scores.geography += 9;
+    else if (/^(?:势力|组织|阵营|宗门|家族|门派|国家|城邦|教会|公会|军团)$/i.test(cat)) scores.faction += 9;
+    else if (/^(?:世界观|背景|历史|纪元|法则|体系|事件|传闻)$/i.test(cat)) scores.world += 9;
+    else if (/^(?:种族|怪物|魔物|生物|龙种|灵兽|物品|道具|武器|装备|法宝|奇物|材料|技能|能力|魔法|功法|招式|神通)$/i.test(cat)) scores.species_item += 9;
+  }
+
+  // 2. 条目标题关键词（次高权重）
+  if (/(?:NPC|人物|角色|明细|档案|圣女|魔王|魔将|先生|小姐|骑士|长老|队长)/i.test(title)) {
+    if (/[&＆、]/.test(title) && /(?:魔将|众|团|会|组|七|十二|四)/.test(title)) scores.faction += 5;
+    else scores.character += 5;
+  }
+  if (/(?:地理|地图|大陆|王国|帝国|城|镇|村|街|港|岛|山脉|森林|峡谷|边境|迷宫|遗迹|学院|圣殿|禁域|林苑|水岸|岩埠|熔炉|夜巷)/.test(title)) {
+    scores.geography += 6;
+  }
+  if (/(?:教会|教廷|公会|协会|军团|骑士团|议会|议事团|家族|宗门|门派|集团|公司|部门|联盟|阵营|组织)/.test(title)) {
+    scores.faction += 6;
+  }
+  if (/(?:世界观|背景|总纲|历史|编年|纪元|创世|法则|体系|规则|凋零|侵蚀|灾厄|天灾|常识|日历|货币)/.test(title)) {
+    scores.world += 6;
+  }
+  if (/(?:种族|魔族|龙族|精灵|兽人|血族|魔物|怪物|生态|武器|圣物|奇物|遗物|药剂|道具|装备|技能|魔法|术式)/.test(title)) {
+    scores.species_item += 5;
+  }
+
+  // 3. 正文结构字段与高频语义特征（每命中一项 +2，单类封顶 +8）
+  const addBodyScore = (key, patterns) => {
+    let gained = 0;
+    for (const re of patterns) {
+      if (re.test(body)) {
+        gained += 2;
+        if (gained >= 8) break;
+      }
+    }
+    scores[key] += gained;
+  };
+
+  addBodyScore('character', [
+    /(?:^|\n)\s*[-*•]?\s*\*{0,2}(?:性别|年龄|身高|生日|外貌|外貌特征|性格|性格特点|衣着|穿搭|喜好|厌恶|口癖|说话方式|人际关系)\*{0,2}\s*[:：】]/m,
+    /(?:发色|瞳色|黑发|银发|金发|白发|褐瞳|红瞳|蓝瞳|金瞳|身穿|常穿)/,
+    /(?:【外貌特征】|【性格特点】|【人际关系】|【言谈举止】|【代表台词】)/,
+    /(?:他对|她对|性格.{1,12}，|出身于)/,
+  ]);
+
+  addBodyScore('geography', [
+    /(?:^|\n)\s*[-*•]?\s*\*{0,2}(?:位置|地理位置|地形|气候|地标|代表街区|缓冲区|特产|建筑|区域划分|交通)\*{0,2}\s*[:：】]/m,
+    /(?:位于.{1,20}(?:大陆|北部|南部|东部|西部|中部|边境|深处|海岸|山麓))/,
+    /(?:毗邻|接壤|坐落于|栖息地|驻军|人口)/,
+  ]);
+
+  addBodyScore('faction', [
+    /(?:^|\n)\s*[-*•]?\s*\*{0,2}(?:首领|领袖|最高统帅|教皇|会长|团长|总部|据点|下辖|编制|成员|宗旨|教义|敌对|盟友)\*{0,2}\s*[:：】]/m,
+    /(?:由.{1,16}(?:统辖|管辖|建立|率领|组成))/,
+    /(?:下设|核心成员|派系|势力范围)/,
+  ]);
+
+  addBodyScore('world', [
+    /(?:^|\n)\s*[-*•]?\s*\*{0,2}(?:历史背景|世界背景|时代背景|力量体系|等级划分|运作规则|核心法则|社会结构)\*{0,2}\s*[:：】]/m,
+    /(?:千年前|百年前|纪元|神战|工业革命|古老传说|世界法则)/,
+    /(?:侵蚀|污染|狂化|净化手段|序列|魔力|灵力|异能)/,
+  ]);
+
+  addBodyScore('species_item', [
+    /(?:^|\n)\s*[-*•]?\s*\*{0,2}(?:材质|效果|副作用|持有者|产地|危险度|警戒度|习性|吐息|弱点|种族特征|寿命)\*{0,2}\s*[:：】]/m,
+    /(?:栖息在|群居|肉食|草食|佩戴后|服用后|施展时)/,
+  ]);
+
+  if (entry?.strategyType === 'constant' && scores.world > 0) {
+    scores.world += 1;
+  }
+
+  let bestKey = 'other';
+  let bestScore = 0;
+  // 按区分度顺序决胜平局
+  for (const key of ['character', 'geography', 'faction', 'species_item', 'world']) {
+    if (scores[key] > bestScore) {
+      bestScore = scores[key];
+      bestKey = key;
+    }
+  }
+  return bestScore >= 2 ? bestKey : 'other';
+}
+
+function stripInlineMarkdown(line) {
+  return String(line || '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/^[-*•>]\s+/, '')
+    .replace(/^\d+[.、)]\s*/, '')
+    .trim();
+}
+
+function clipAtPunctuation(text, maxChars = 98) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  if (s.length <= maxChars) return s;
+  const windowStr = s.slice(0, maxChars);
+  const punctIdx = Math.max(
+    windowStr.lastIndexOf('。'),
+    windowStr.lastIndexOf('；'),
+    windowStr.lastIndexOf('！'),
+    windowStr.lastIndexOf('？')
+  );
+  if (punctIdx >= Math.floor(maxChars * 0.48)) {
+    return windowStr.slice(0, punctIdx + 1);
+  }
+  const commaIdx = Math.max(windowStr.lastIndexOf('，'), windowStr.lastIndexOf(','));
+  if (commaIdx >= Math.floor(maxChars * 0.62)) {
+    return `${windowStr.slice(0, commaIdx)}…`;
+  }
+  return `${windowStr.slice(0, maxChars - 1)}…`;
+}
+
+/**
+ * 零 AI 提取单条世界书的 1~2 句简明摘要（兼顾自然段落与纯分点属性列表）
+ */
+export function extractBriefSummary(cleanedText, entryTitle = '') {
+  const withoutFences = String(cleanedText || '').replace(/```[\s\S]*?```/g, '').trim();
+  if (!withoutFences) return '暂无可提取的文字描述。';
+
+  const normTitle = String(entryTitle || '').replace(/\s+/g, '').toLowerCase();
+  const rawLines = withoutFences.split('\n');
+  const points = [];
+  let leadSection = '';
+
+  for (const raw of rawLines) {
+    const trimmed = raw.trim();
+    if (!trimmed || /^-{3,}$/.test(trimmed)) continue;
+
+    // 检查标题行 `# ...` 或 `【...】` 或末尾带冒号的小节头 `人魔边境:`
+    const headingMatch = /^(?:#{1,6}\s+(.+)|【(.+)】|([^:：。！？\n]{2,16})[:：])$/.exec(trimmed);
+    if (headingMatch) {
+      const hText = stripInlineMarkdown(headingMatch[1] || headingMatch[2] || headingMatch[3] || '');
+      const normH = hText.replace(/\s+/g, '').toLowerCase();
+      // 若标题带有超出条目名的括号补充（如 "茶棘（棘茶龙娘）"），记录下来
+      if (normH && normH !== normTitle && !leadSection && !points.length && hText.length <= 22) {
+        leadSection = hText;
+      }
+      continue;
+    }
+
+    const plain = stripInlineMarkdown(trimmed);
+    if (!plain) continue;
+    if (plain.replace(/\s+/g, '').toLowerCase() === normTitle) continue;
+
+    points.push(plain);
+    const joinedLen = points.join('；').length;
+    if (points.length >= 3 || joinedLen >= 115) break;
+  }
+
+  if (!points.length) {
+    return leadSection || '暂无可提取的文字描述。';
+  }
+
+  // 若第一条本身就是完整的长描述段（≥ 42 字），直接优雅裁剪第一条；否则将前 2~3 个短要点串联
+  let combined = '';
+  if (points[0].length >= 42) {
+    combined = points[0];
+  } else {
+    combined = points.slice(0, 3).join('；');
+  }
+
+  if (leadSection && !combined.startsWith(leadSection) && !leadSection.includes(entryTitle)) {
+    combined = `${leadSection}：${combined}`;
+  }
+
+  return clipAtPunctuation(combined, 102);
+}
+
+/**
+ * 汇总当前数据库中的所有世界观条目，生成分类后的简明版与详细版数据（零 AI、毫秒级）
+ */
+export function buildWorldviewSummary(entries, options = {}) {
+  const userName = options.userName || '你';
+  const charName = options.charName || '角色';
+
+  const buckets = new Map();
+  for (const c of WORLDVIEW_CATEGORIES) {
+    buckets.set(c.key, {
+      key: c.key,
+      label: c.label,
+      shortLabel: c.shortLabel,
+      items: [],
+    });
+  }
+
+  let includedCount = 0;
+  let excludedSystemCount = 0;
+
+  for (const entry of entries || []) {
+    if (!entry) continue;
+    // 自动剔除纯代码/初始化条目与显式提示词控制条目
+    if (entry.autoMuted || EXTRA_SYSTEM_TITLE_RE.test(entry.fullName) || EXTRA_SYSTEM_TITLE_RE.test(entry.display)) {
+      excludedSystemCount++;
+      continue;
+    }
+
+    const prepared = prepareEntryContent(entry.content, {
+      userName,
+      charName,
+      cleanPromptNoise: true,
+    });
+    const cleanBody = stripRoleplayMetaLines(prepared.text);
+    if (!cleanBody || cleanBody.length < 3) {
+      excludedSystemCount++;
+      continue;
+    }
+
+    const categoryKey = classifyLoreEntry(entry, cleanBody);
+    const brief = extractBriefSummary(cleanBody, entry.title);
+    const keywords = [...new Set([...(entry.parts || []).slice(1), ...(entry.aliases || []), ...(entry.derivedAliases || [])])]
+      .filter(w => w && w !== entry.title && w !== entry.display)
+      .slice(0, 5);
+
+    const item = {
+      id: entry.id,
+      title: entry.title || entry.display,
+      fullName: entry.fullName,
+      bookName: entry.bookName,
+      originCategory: entry.category || '',
+      strategyType: entry.strategyType,
+      categoryKey,
+      keywords,
+      brief,
+      detailText: cleanBody,
+    };
+
+    (buckets.get(categoryKey) || buckets.get('other')).items.push(item);
+    includedCount++;
+  }
+
+  const categories = WORLDVIEW_CATEGORIES
+    .map(c => buckets.get(c.key))
+    .filter(group => group.items.length > 0);
+
+  return {
+    cardName: charName,
+    totalEntries: (entries || []).length,
+    includedCount,
+    excludedSystemCount,
+    categories,
+  };
+}
+
+/**
+ * 将世界观总结导出为干净的 Markdown 文本（支持简明版 brief 或详细版 detailed）
+ */
+export function formatWorldviewMarkdown(summary, mode = 'brief') {
+  if (!summary || !Array.isArray(summary.categories) || !summary.categories.length) {
+    return '# 世界观设定总结\n\n当前暂无可提炼的世界书设定条目。';
+  }
+  const isDetailed = mode === 'detailed';
+  const lines = [
+    `# ${summary.cardName || '当前角色卡'} · 世界观设定总结（${isDetailed ? '详细版' : '简明版'}）`,
+    '',
+    `> 纯本地自动整理：共收录 ${summary.includedCount} 条世界观设定，分 ${summary.categories.length} 类（已自动跳过 ${summary.excludedSystemCount} 条系统/初始化指令）。`,
+    '',
+  ];
+
+  for (const cat of summary.categories) {
+    lines.push(`## ${cat.label}（${cat.items.length}）`, '');
+    for (const item of cat.items) {
+      const kwSuffix = item.keywords.length ? `（关联词：${item.keywords.slice(0, 4).join(' / ')}）` : '';
+      if (!isDetailed) {
+        lines.push(`- **${item.title}**${kwSuffix}：${item.brief}`);
+      } else {
+        lines.push(`### ${item.title}${kwSuffix}`, '', item.detailText, '');
+      }
+    }
+    lines.push('');
+  }
+
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
