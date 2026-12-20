@@ -1,0 +1,19 @@
+{
+  "display_name": "世界书档案弹层",
+  "loading_order": 40,
+  "dependencies": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "qizhanxingyue",
+  "version": "1.0.0",
+  "homePage": "https://github.com/qizhanxingyue/st-worldbook-lore-popup",
+  "minimum_client_version": "1.18.0",
+  "auto_update": true,
+  "hooks": {
+    "install": "onInstall",
+    "activate": "onActivate",
+    "enable": "onEnable",
+    "disable": "onDisable",
+    "clean": "onClean"
+  }
+}

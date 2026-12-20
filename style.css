@@ -1,0 +1,776 @@
+/* ==========================================================================
+   世界书档案弹层 (Worldbook Lore Popup) · 样式系统
+   包含：
+   1. 聊天正文可点击关键词三种样式（虚线 / 细线 / 胶囊）与三种主题色适配
+   2. 档案阅读弹窗与目录管理视图（古籍羊皮纸 / 夜航黑曜 / 晨光素笺 三套皮肤）
+   3. 酒馆扩展折叠面板设置样式
+   ========================================================================== */
+
+:root {
+  --wblp-link-accent: rgba(210, 161, 86, 0.92);
+  --wblp-link-bg-hover: rgba(210, 161, 86, 0.18);
+  --wblp-link-pill-bg: rgba(210, 161, 86, 0.12);
+}
+
+:root[data-wblp-theme="obsidian"] {
+  --wblp-link-accent: rgba(126, 178, 232, 0.9);
+  --wblp-link-bg-hover: rgba(126, 178, 232, 0.18);
+  --wblp-link-pill-bg: rgba(126, 178, 232, 0.12);
+}
+
+:root[data-wblp-theme="daylight"] {
+  --wblp-link-accent: rgba(54, 108, 148, 0.88);
+  --wblp-link-bg-hover: rgba(54, 108, 148, 0.15);
+  --wblp-link-pill-bg: rgba(54, 108, 148, 0.1);
+}
+
+/* ---------- 1. 聊天正文内嵌关键词链接 ---------- */
+#chat .mes_text [data-wblp-link] {
+  color: inherit;
+  cursor: pointer;
+  border-radius: 3px;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--wblp-link-accent);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+  transition: background-color 0.14s ease, color 0.14s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+:root[data-wblp-underline="solid"] #chat .mes_text [data-wblp-link] {
+  text-decoration-style: solid;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+:root[data-wblp-underline="pill"] #chat .mes_text [data-wblp-link] {
+  text-decoration: none;
+  padding: 0 4px;
+  margin: 0 1px;
+  background: var(--wblp-link-pill-bg);
+  border-bottom: 1px solid var(--wblp-link-accent);
+}
+
+#chat .mes_text [data-wblp-link]:hover {
+  background: var(--wblp-link-bg-hover);
+}
+
+#chat .mes_text [data-wblp-link]:focus-visible {
+  outline: 2px solid var(--wblp-link-accent);
+  outline-offset: 2px;
+  background: var(--wblp-link-bg-hover);
+}
+
+/* ---------- 2. 档案弹窗遮罩与三套阅读器主题变量 ---------- */
+#wblp-overlay {
+  /* 默认：parchment（古籍羊皮纸） */
+  --wblp-frame-bg: #1c1622;
+  --wblp-head-bg: radial-gradient(circle at 12% 25%, rgba(210, 161, 86, 0.15), transparent 56%), linear-gradient(180deg, #241c2b, #19131f);
+  --wblp-foot-bg: #18131e;
+  --wblp-border: rgba(210, 161, 86, 0.36);
+  --wblp-accent: #d6a55c;
+  --wblp-head-ink: #f3e8d4;
+  --wblp-head-muted: #b6a68e;
+  --wblp-body-bg: #efe6d5;
+  --wblp-body-ink: #2b211a;
+  --wblp-body-heading: #3b291a;
+  --wblp-body-muted: #6c5a4b;
+  --wblp-marker: #91262f;
+  --wblp-divider: rgba(43, 33, 26, 0.18);
+  --wblp-card-bg: rgba(255, 251, 243, 0.74);
+  --wblp-card-hover: #fbf5e8;
+  --wblp-card-border: rgba(43, 33, 26, 0.18);
+  --wblp-code-bg: rgba(43, 33, 26, 0.08);
+  --wblp-chip-bg: rgba(43, 33, 26, 0.08);
+  --wblp-chip-active-bg: #3b291a;
+  --wblp-chip-active-ink: #f6eedf;
+  --wblp-input-bg: rgba(255, 252, 246, 0.88);
+  --wblp-scrollbar: rgba(43, 33, 26, 0.28);
+  --wblp-serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", "STSong", Georgia, serif;
+  --wblp-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2147483100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+  padding: 20px 16px;
+  padding-top: max(20px, env(safe-area-inset-top));
+  padding-bottom: max(20px, env(safe-area-inset-bottom));
+  background: rgba(8, 7, 11, 0.68);
+  backdrop-filter: blur(2px);
+  font-family: var(--wblp-sans);
+  color: var(--wblp-body-ink);
+}
+
+/* 主题 2：夜航黑曜（深色无眩光护眼） */
+#wblp-overlay[data-theme="obsidian"] {
+  --wblp-frame-bg: #151821;
+  --wblp-head-bg: radial-gradient(circle at 12% 20%, rgba(114, 166, 224, 0.14), transparent 56%), linear-gradient(180deg, #1c212e, #141822);
+  --wblp-foot-bg: #131720;
+  --wblp-border: rgba(126, 178, 232, 0.26);
+  --wblp-accent: #82b4e8;
+  --wblp-head-ink: #e8ecf4;
+  --wblp-head-muted: #98a2b5;
+  --wblp-body-bg: #1a1e29;
+  --wblp-body-ink: #dde2ec;
+  --wblp-body-heading: #f0f4fc;
+  --wblp-body-muted: #95a0b5;
+  --wblp-marker: #82b4e8;
+  --wblp-divider: rgba(200, 214, 238, 0.14);
+  --wblp-card-bg: rgba(255, 255, 255, 0.04);
+  --wblp-card-hover: rgba(126, 178, 232, 0.1);
+  --wblp-card-border: rgba(200, 214, 238, 0.14);
+  --wblp-code-bg: rgba(255, 255, 255, 0.08);
+  --wblp-chip-bg: rgba(255, 255, 255, 0.07);
+  --wblp-chip-active-bg: #82b4e8;
+  --wblp-chip-active-ink: #111620;
+  --wblp-input-bg: rgba(14, 17, 24, 0.78);
+  --wblp-scrollbar: rgba(200, 214, 238, 0.24);
+}
+
+/* 主题 3：晨光素笺（清爽纸本） */
+#wblp-overlay[data-theme="daylight"] {
+  --wblp-frame-bg: #f4f1ea;
+  --wblp-head-bg: linear-gradient(180deg, #f7f5ef, #ece8de);
+  --wblp-foot-bg: #ede9df;
+  --wblp-border: rgba(45, 76, 102, 0.22);
+  --wblp-accent: #2c5d84;
+  --wblp-head-ink: #1f262e;
+  --wblp-head-muted: #5d6874;
+  --wblp-body-bg: #fbfaf6;
+  --wblp-body-ink: #252a32;
+  --wblp-body-heading: #17212b;
+  --wblp-body-muted: #646e7a;
+  --wblp-marker: #2c5d84;
+  --wblp-divider: rgba(37, 42, 50, 0.13);
+  --wblp-card-bg: #ffffff;
+  --wblp-card-hover: #f2f6fa;
+  --wblp-card-border: rgba(37, 42, 50, 0.15);
+  --wblp-code-bg: rgba(37, 42, 50, 0.07);
+  --wblp-chip-bg: rgba(37, 42, 50, 0.07);
+  --wblp-chip-active-bg: #2c5d84;
+  --wblp-chip-active-ink: #ffffff;
+  --wblp-input-bg: #ffffff;
+  --wblp-scrollbar: rgba(37, 42, 50, 0.24);
+}
+
+#wblp-overlay[hidden] {
+  display: none !important;
+}
+
+#wblp-overlay *,
+#wblp-overlay *::before,
+#wblp-overlay *::after {
+  box-sizing: border-box;
+}
+
+#wblp-overlay .wblp-dialog {
+  margin: auto;
+  width: min(650px, calc(100% - 8px));
+  max-height: min(84vh, 800px);
+  max-height: min(84dvh, 800px);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  background: var(--wblp-frame-bg);
+  border: 1px solid var(--wblp-border);
+  border-radius: 11px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);
+  overflow: hidden;
+  outline: none;
+  animation: wblp-enter 0.16s ease-out;
+}
+
+@keyframes wblp-enter {
+  from { transform: translateY(8px) scale(0.99); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+/* ---------- 弹窗头部 ---------- */
+#wblp-overlay .wblp-head {
+  position: relative;
+  flex-shrink: 0;
+  padding: 14px 20px 12px;
+  background: var(--wblp-head-bg);
+  border-bottom: 1px solid var(--wblp-border);
+}
+
+#wblp-overlay .wblp-head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+}
+
+#wblp-overlay .wblp-kicker {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--wblp-accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#wblp-overlay .wblp-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+#wblp-overlay .wblp-action-btn {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--wblp-border);
+  border-radius: 6px;
+  background: rgba(127, 127, 127, 0.08);
+  color: var(--wblp-head-ink);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+#wblp-overlay .wblp-action-btn:hover {
+  background: rgba(127, 127, 127, 0.2);
+}
+
+#wblp-overlay .wblp-action-btn[hidden] {
+  display: none !important;
+}
+
+#wblp-overlay .wblp-close {
+  width: 36px;
+  height: 36px;
+  margin-right: -6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--wblp-head-ink);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#wblp-overlay .wblp-close:hover {
+  background: rgba(127, 127, 127, 0.18);
+  border-color: var(--wblp-border);
+}
+
+#wblp-overlay .wblp-action-btn:focus-visible,
+#wblp-overlay .wblp-close:focus-visible {
+  outline: 2px solid var(--wblp-accent);
+  outline-offset: 2px;
+}
+
+#wblp-overlay .wblp-title {
+  margin: 4px 0 0;
+  font-family: var(--wblp-serif);
+  font-size: clamp(19px, 2.4vw, 24px);
+  font-weight: 700;
+  line-height: 1.32;
+  color: var(--wblp-head-ink);
+  overflow-wrap: anywhere;
+}
+
+#wblp-overlay .wblp-subtitle {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--wblp-head-muted);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 弹窗主体阅读区 ---------- */
+#wblp-overlay .wblp-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  background: var(--wblp-body-bg);
+  color: var(--wblp-body-ink);
+  padding: 16px 20px 18px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  font-size: 14px;
+  line-height: 1.76;
+}
+
+#wblp-overlay[data-fontsize="large"] .wblp-body {
+  font-size: 15.5px;
+  line-height: 1.82;
+}
+
+#wblp-overlay .wblp-body:focus-visible {
+  outline: 2px solid var(--wblp-marker);
+  outline-offset: -2px;
+}
+
+#wblp-overlay .wblp-body > :first-child {
+  margin-top: 0;
+}
+
+#wblp-overlay .wblp-body p {
+  margin: 0 0 0.68em;
+  overflow-wrap: anywhere;
+}
+
+#wblp-overlay .wblp-body h3,
+#wblp-overlay .wblp-body h4,
+#wblp-overlay .wblp-body h5,
+#wblp-overlay .wblp-body h6 {
+  margin: 1.05em 0 0.42em;
+  font-family: var(--wblp-serif);
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--wblp-body-heading);
+}
+
+#wblp-overlay .wblp-body h3 { font-size: 1.2em; }
+#wblp-overlay .wblp-body h4 { font-size: 1.1em; }
+#wblp-overlay .wblp-body h5,
+#wblp-overlay .wblp-body h6 { font-size: 1.03em; }
+
+#wblp-overlay .wblp-body .wblp-section {
+  margin: 1.05em 0 0.38em;
+  padding-bottom: 3px;
+  border-bottom: 1px dashed var(--wblp-divider);
+  font-family: var(--wblp-serif);
+  font-size: 1.04em;
+  font-weight: 700;
+  color: var(--wblp-body-heading);
+}
+
+#wblp-overlay .wblp-body ul,
+#wblp-overlay .wblp-body ol {
+  margin: 0.25em 0 0.72em;
+  padding-left: 1.3em;
+}
+
+#wblp-overlay .wblp-body li {
+  margin: 0.18em 0;
+  overflow-wrap: anywhere;
+}
+
+#wblp-overlay .wblp-body li::marker {
+  color: var(--wblp-marker);
+}
+
+#wblp-overlay .wblp-body code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--wblp-code-bg);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.91em;
+}
+
+#wblp-overlay .wblp-body pre.wblp-codeblock {
+  margin: 0.6em 0 0.8em;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--wblp-code-bg);
+  border: 1px solid var(--wblp-divider);
+  overflow-x: auto;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.88em;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#wblp-overlay .wblp-body strong {
+  color: var(--wblp-body-heading);
+  font-weight: 700;
+}
+
+#wblp-overlay .wblp-body blockquote {
+  margin: 0.6em 0;
+  padding: 2px 0 2px 12px;
+  border-left: 3px solid var(--wblp-marker);
+  color: var(--wblp-body-muted);
+}
+
+#wblp-overlay .wblp-body hr {
+  margin: 1em 0;
+  border: 0;
+  border-top: 1px solid var(--wblp-divider);
+}
+
+/* 弹窗内部关联词互跳链接 */
+#wblp-overlay .wblp-inner-link {
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--wblp-marker);
+  text-underline-offset: 3px;
+  border-radius: 2px;
+}
+
+#wblp-overlay .wblp-inner-link:hover {
+  background: var(--wblp-code-bg);
+}
+
+/* ---------- 同名条目选择 & 档案目录管理列表 ---------- */
+#wblp-overlay .wblp-choices {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#wblp-overlay .wblp-choice-btn {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--wblp-card-border);
+  border-radius: 7px;
+  background: var(--wblp-card-bg);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+#wblp-overlay .wblp-choice-btn:hover {
+  background: var(--wblp-card-hover);
+  border-color: var(--wblp-marker);
+}
+
+#wblp-overlay .wblp-choice-name {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+#wblp-overlay .wblp-choice-meta {
+  color: var(--wblp-body-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* 目录顶部搜索与分类栏 */
+#wblp-overlay .wblp-dir-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--wblp-divider);
+}
+
+#wblp-overlay .wblp-dir-search-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+#wblp-overlay .wblp-dir-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--wblp-card-border);
+  border-radius: 7px;
+  background: var(--wblp-input-bg);
+  color: var(--wblp-body-ink);
+  font-family: inherit;
+  font-size: 13.5px;
+}
+
+#wblp-overlay .wblp-dir-search:focus {
+  outline: 2px solid var(--wblp-marker);
+  outline-offset: 1px;
+}
+
+#wblp-overlay .wblp-dir-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+#wblp-overlay .wblp-chip {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--wblp-chip-bg);
+  color: var(--wblp-body-ink);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+#wblp-overlay .wblp-chip[aria-pressed="true"] {
+  background: var(--wblp-chip-active-bg);
+  color: var(--wblp-chip-active-ink);
+  font-weight: 600;
+}
+
+#wblp-overlay .wblp-dir-item {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--wblp-card-border);
+  border-radius: 8px;
+  background: var(--wblp-card-bg);
+}
+
+#wblp-overlay .wblp-dir-item:hover {
+  background: var(--wblp-card-hover);
+}
+
+#wblp-overlay .wblp-dir-item.is-muted {
+  opacity: 0.72;
+}
+
+#wblp-overlay .wblp-dir-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+#wblp-overlay .wblp-dir-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#wblp-overlay .wblp-lamp {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+#wblp-overlay .wblp-lamp.is-constant {
+  background: #3b82f6;
+  box-shadow: 0 0 4px rgba(59, 130, 246, 0.5);
+}
+
+#wblp-overlay .wblp-lamp.is-selective {
+  background: #22c55e;
+  box-shadow: 0 0 4px rgba(34, 197, 94, 0.5);
+}
+
+#wblp-overlay .wblp-lamp.is-disabled {
+  background: #9ca3af;
+}
+
+#wblp-overlay .wblp-dir-name {
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--wblp-body-heading);
+  overflow-wrap: anywhere;
+}
+
+#wblp-overlay .wblp-dir-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--wblp-chip-bg);
+  color: var(--wblp-body-muted);
+  font-size: 11px;
+}
+
+#wblp-overlay .wblp-dir-sub {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--wblp-body-muted);
+  overflow-wrap: anywhere;
+}
+
+#wblp-overlay .wblp-dir-side {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+#wblp-overlay .wblp-toggle-btn {
+  min-width: 74px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--wblp-card-border);
+  background: var(--wblp-chip-bg);
+  color: var(--wblp-body-ink);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+#wblp-overlay .wblp-toggle-btn[aria-pressed="true"] {
+  background: var(--wblp-chip-active-bg);
+  color: var(--wblp-chip-active-ink);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+#wblp-overlay .wblp-empty {
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--wblp-body-muted);
+  font-size: 13.5px;
+}
+
+/* ---------- 弹窗底部栏 ---------- */
+#wblp-overlay .wblp-foot {
+  flex-shrink: 0;
+  padding: 8px 18px;
+  border-top: 1px solid var(--wblp-border);
+  background: var(--wblp-foot-bg);
+  color: var(--wblp-head-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#wblp-overlay .wblp-body::-webkit-scrollbar {
+  width: 8px;
+}
+
+#wblp-overlay .wblp-body::-webkit-scrollbar-thumb {
+  background: var(--wblp-scrollbar);
+  border-radius: 4px;
+}
+
+/* ---------- 3. 酒馆扩展设置抽屉面板 ---------- */
+.wblp-settings-root .wblp-status-box {
+  margin: 6px 0 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(127, 127, 127, 0.12);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.wblp-settings-root .wblp-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.wblp-settings-root .wblp-btn-row .menu_button {
+  flex: 1 1 auto;
+  margin: 0;
+  width: auto;
+}
+
+.wblp-settings-root .wblp-group-title {
+  margin: 10px 0 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  opacity: 0.9;
+}
+
+.wblp-settings-root .wblp-check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 6px 10px;
+  margin-bottom: 8px;
+}
+
+.wblp-settings-root .wblp-check-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.wblp-settings-root .wblp-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 6px 0;
+  font-size: 13px;
+}
+
+.wblp-settings-root .wblp-field-row select,
+.wblp-settings-root .wblp-field-row input[type="number"] {
+  width: 150px;
+  max-width: 55%;
+}
+
+.wblp-settings-root textarea.wblp-textarea {
+  width: 100%;
+  min-height: 58px;
+  margin-top: 4px;
+  resize: vertical;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.wblp-settings-root .wblp-hint {
+  font-size: 11.5px;
+  opacity: 0.75;
+  line-height: 1.4;
+  margin: 2px 0 8px;
+}
+
+@media (max-width: 600px) {
+  #wblp-overlay {
+    padding: 20px 10px;
+    padding-top: max(20px, env(safe-area-inset-top));
+    padding-bottom: max(20px, env(safe-area-inset-bottom));
+  }
+  #wblp-overlay .wblp-dialog {
+    width: calc(100% - 4px);
+    max-height: 80vh;
+    max-height: 80dvh;
+  }
+  #wblp-overlay .wblp-head {
+    padding: 12px 15px 10px;
+  }
+  #wblp-overlay .wblp-body {
+    padding: 14px 15px 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #wblp-overlay .wblp-dialog {
+    animation: none;
+  }
+  #chat .mes_text [data-wblp-link] {
+    transition: none;
+  }
+}

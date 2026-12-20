@@ -1,0 +1,3817 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>世界书档案弹层 · 本地离线交互沙盒</title>
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #101218;
+      color: #e4e7ef;
+      font-family: "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      display: flex;
+      flex-direction: column;
+    }
+    .sandbox-banner {
+      padding: 10px 18px;
+      background: #181c26;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+    }
+    .sandbox-banner strong { color: #e8c17a; }
+    .sandbox-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .sb-btn {
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: #232938;
+      color: #eef1f8;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .sb-btn:hover { background: #2e364a; }
+    .sandbox-layout {
+      flex: 1 1 auto;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 360px;
+      gap: 16px;
+      max-width: 1260px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 16px;
+    }
+    @media (max-width: 900px) {
+      .sandbox-layout { grid-template-columns: 1fr; }
+    }
+    .chat-panel, .side-panel {
+      background: #161922;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .panel-heading {
+      margin: 0 0 12px;
+      font-size: 14px;
+      font-weight: 700;
+      color: #aeb7ca;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    #chat {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .mes {
+      padding: 13px 15px;
+      border-radius: 8px;
+      background: #1d2230;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .mes.user-mes {
+      background: #18232e;
+      border-color: rgba(114, 166, 224, 0.18);
+    }
+    .mes-author {
+      font-size: 12px;
+      font-weight: 700;
+      color: #96a2ba;
+      margin-bottom: 6px;
+    }
+    .mes_text {
+      font-size: 14.5px;
+      line-height: 1.78;
+      color: #e6e9f0;
+    }
+    .mes_text p { margin: 0 0 0.6em; }
+    .mes_text p:last-child { margin-bottom: 0; }
+    .inline-drawer-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      background: #222838;
+      border-radius: 6px;
+      margin-bottom: 10px;
+    }
+    .menu_button {
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: #262d3f;
+      color: #eef1f7;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .menu_button:hover { background: #313a52; }
+    .text_pole {
+      padding: 5px 8px;
+      border-radius: 5px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: #10131b;
+      color: #e8ecf5;
+      font-family: inherit;
+    }
+    #bench-output {
+      font-size: 12px;
+      color: #9fd3a8;
+    }
+  </style>
+  <style id="wblp-ext-css">
+/* ==========================================================================
+   世界书档案弹层 (Worldbook Lore Popup) · 样式系统
+   包含：
+   1. 聊天正文可点击关键词三种样式（虚线 / 细线 / 胶囊）与三种主题色适配
+   2. 档案阅读弹窗与目录管理视图（古籍羊皮纸 / 夜航黑曜 / 晨光素笺 三套皮肤）
+   3. 酒馆扩展折叠面板设置样式
+   ========================================================================== */
+
+:root {
+  --wblp-link-accent: rgba(210, 161, 86, 0.92);
+  --wblp-link-bg-hover: rgba(210, 161, 86, 0.18);
+  --wblp-link-pill-bg: rgba(210, 161, 86, 0.12);
+}
+
+:root[data-wblp-theme="obsidian"] {
+  --wblp-link-accent: rgba(126, 178, 232, 0.9);
+  --wblp-link-bg-hover: rgba(126, 178, 232, 0.18);
+  --wblp-link-pill-bg: rgba(126, 178, 232, 0.12);
+}
+
+:root[data-wblp-theme="daylight"] {
+  --wblp-link-accent: rgba(54, 108, 148, 0.88);
+  --wblp-link-bg-hover: rgba(54, 108, 148, 0.15);
+  --wblp-link-pill-bg: rgba(54, 108, 148, 0.1);
+}
+
+/* ---------- 1. 聊天正文内嵌关键词链接 ---------- */
+#chat .mes_text [data-wblp-link] {
+  color: inherit;
+  cursor: pointer;
+  border-radius: 3px;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--wblp-link-accent);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+  transition: background-color 0.14s ease, color 0.14s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+:root[data-wblp-underline="solid"] #chat .mes_text [data-wblp-link] {
+  text-decoration-style: solid;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+:root[data-wblp-underline="pill"] #chat .mes_text [data-wblp-link] {
+  text-decoration: none;
+  padding: 0 4px;
+  margin: 0 1px;
+  background: var(--wblp-link-pill-bg);
+  border-bottom: 1px solid var(--wblp-link-accent);
+}
+
+#chat .mes_text [data-wblp-link]:hover {
+  background: var(--wblp-link-bg-hover);
+}
+
+#chat .mes_text [data-wblp-link]:focus-visible {
+  outline: 2px solid var(--wblp-link-accent);
+  outline-offset: 2px;
+  background: var(--wblp-link-bg-hover);
+}
+
+/* ---------- 2. 档案弹窗遮罩与三套阅读器主题变量 ---------- */
+#wblp-overlay {
+  /* 默认：parchment（古籍羊皮纸） */
+  --wblp-frame-bg: #1c1622;
+  --wblp-head-bg: radial-gradient(circle at 12% 25%, rgba(210, 161, 86, 0.15), transparent 56%), linear-gradient(180deg, #241c2b, #19131f);
+  --wblp-foot-bg: #18131e;
+  --wblp-border: rgba(210, 161, 86, 0.36);
+  --wblp-accent: #d6a55c;
+  --wblp-head-ink: #f3e8d4;
+  --wblp-head-muted: #b6a68e;
+  --wblp-body-bg: #efe6d5;
+  --wblp-body-ink: #2b211a;
+  --wblp-body-heading: #3b291a;
+  --wblp-body-muted: #6c5a4b;
+  --wblp-marker: #91262f;
+  --wblp-divider: rgba(43, 33, 26, 0.18);
+  --wblp-card-bg: rgba(255, 251, 243, 0.74);
+  --wblp-card-hover: #fbf5e8;
+  --wblp-card-border: rgba(43, 33, 26, 0.18);
+  --wblp-code-bg: rgba(43, 33, 26, 0.08);
+  --wblp-chip-bg: rgba(43, 33, 26, 0.08);
+  --wblp-chip-active-bg: #3b291a;
+  --wblp-chip-active-ink: #f6eedf;
+  --wblp-input-bg: rgba(255, 252, 246, 0.88);
+  --wblp-scrollbar: rgba(43, 33, 26, 0.28);
+  --wblp-serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", "STSong", Georgia, serif;
+  --wblp-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2147483100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+  padding: 20px 16px;
+  padding-top: max(20px, env(safe-area-inset-top));
+  padding-bottom: max(20px, env(safe-area-inset-bottom));
+  background: rgba(8, 7, 11, 0.68);
+  backdrop-filter: blur(2px);
+  font-family: var(--wblp-sans);
+  color: var(--wblp-body-ink);
+}
+
+/* 主题 2：夜航黑曜（深色无眩光护眼） */
+#wblp-overlay[data-theme="obsidian"] {
+  --wblp-frame-bg: #151821;
+  --wblp-head-bg: radial-gradient(circle at 12% 20%, rgba(114, 166, 224, 0.14), transparent 56%), linear-gradient(180deg, #1c212e, #141822);
+  --wblp-foot-bg: #131720;
+  --wblp-border: rgba(126, 178, 232, 0.26);
+  --wblp-accent: #82b4e8;
+  --wblp-head-ink: #e8ecf4;
+  --wblp-head-muted: #98a2b5;
+  --wblp-body-bg: #1a1e29;
+  --wblp-body-ink: #dde2ec;
+  --wblp-body-heading: #f0f4fc;
+  --wblp-body-muted: #95a0b5;
+  --wblp-marker: #82b4e8;
+  --wblp-divider: rgba(200, 214, 238, 0.14);
+  --wblp-card-bg: rgba(255, 255, 255, 0.04);
+  --wblp-card-hover: rgba(126, 178, 232, 0.1);
+  --wblp-card-border: rgba(200, 214, 238, 0.14);
+  --wblp-code-bg: rgba(255, 255, 255, 0.08);
+  --wblp-chip-bg: rgba(255, 255, 255, 0.07);
+  --wblp-chip-active-bg: #82b4e8;
+  --wblp-chip-active-ink: #111620;
+  --wblp-input-bg: rgba(14, 17, 24, 0.78);
+  --wblp-scrollbar: rgba(200, 214, 238, 0.24);
+}
+
+/* 主题 3：晨光素笺（清爽纸本） */
+#wblp-overlay[data-theme="daylight"] {
+  --wblp-frame-bg: #f4f1ea;
+  --wblp-head-bg: linear-gradient(180deg, #f7f5ef, #ece8de);
+  --wblp-foot-bg: #ede9df;
+  --wblp-border: rgba(45, 76, 102, 0.22);
+  --wblp-accent: #2c5d84;
+  --wblp-head-ink: #1f262e;
+  --wblp-head-muted: #5d6874;
+  --wblp-body-bg: #fbfaf6;
+  --wblp-body-ink: #252a32;
+  --wblp-body-heading: #17212b;
+  --wblp-body-muted: #646e7a;
+  --wblp-marker: #2c5d84;
+  --wblp-divider: rgba(37, 42, 50, 0.13);
+  --wblp-card-bg: #ffffff;
+  --wblp-card-hover: #f2f6fa;
+  --wblp-card-border: rgba(37, 42, 50, 0.15);
+  --wblp-code-bg: rgba(37, 42, 50, 0.07);
+  --wblp-chip-bg: rgba(37, 42, 50, 0.07);
+  --wblp-chip-active-bg: #2c5d84;
+  --wblp-chip-active-ink: #ffffff;
+  --wblp-input-bg: #ffffff;
+  --wblp-scrollbar: rgba(37, 42, 50, 0.24);
+}
+
+#wblp-overlay[hidden] {
+  display: none !important;
+}
+
+#wblp-overlay *,
+#wblp-overlay *::before,
+#wblp-overlay *::after {
+  box-sizing: border-box;
+}
+
+#wblp-overlay .wblp-dialog {
+  margin: auto;
+  width: min(650px, calc(100% - 8px));
+  max-height: min(84vh, 800px);
+  max-height: min(84dvh, 800px);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  background: var(--wblp-frame-bg);
+  border: 1px solid var(--wblp-border);
+  border-radius: 11px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);
+  overflow: hidden;
+  outline: none;
+  animation: wblp-enter 0.16s ease-out;
+}
+
+@keyframes wblp-enter {
+  from { transform: translateY(8px) scale(0.99); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+/* ---------- 弹窗头部 ---------- */
+#wblp-overlay .wblp-head {
+  position: relative;
+  flex-shrink: 0;
+  padding: 14px 20px 12px;
+  background: var(--wblp-head-bg);
+  border-bottom: 1px solid var(--wblp-border);
+}
+
+#wblp-overlay .wblp-head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+}
+
+#wblp-overlay .wblp-kicker {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--wblp-accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#wblp-overlay .wblp-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+#wblp-overlay .wblp-action-btn {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--wblp-border);
+  border-radius: 6px;
+  background: rgba(127, 127, 127, 0.08);
+  color: var(--wblp-head-ink);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+#wblp-overlay .wblp-action-btn:hover {
+  background: rgba(127, 127, 127, 0.2);
+}
+
+#wblp-overlay .wblp-action-btn[hidden] {
+  display: none !important;
+}
+
+#wblp-overlay .wblp-close {
+  width: 36px;
+  height: 36px;
+  margin-right: -6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--wblp-head-ink);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#wblp-overlay .wblp-close:hover {
+  background: rgba(127, 127, 127, 0.18);
+  border-color: var(--wblp-border);
+}
+
+#wblp-overlay .wblp-action-btn:focus-visible,
+#wblp-overlay .wblp-close:focus-visible {
+  outline: 2px solid var(--wblp-accent);
+  outline-offset: 2px;
+}
+
+#wblp-overlay .wblp-title {
+  margin: 4px 0 0;
+  font-family: var(--wblp-serif);
+  font-size: clamp(19px, 2.4vw, 24px);
+  font-weight: 700;
+  line-height: 1.32;
+  color: var(--wblp-head-ink);
+  overflow-wrap: anywhere;
+}
+
+#wblp-overlay .wblp-subtitle {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--wblp-head-muted);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 弹窗主体阅读区 ---------- */
+#wblp-overlay .wblp-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  background: var(--wblp-body-bg);
+  color: var(--wblp-body-ink);
+  padding: 16px 20px 18px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  font-size: 14px;
+  line-height: 1.76;
+}
+
+#wblp-overlay[data-fontsize="large"] .wblp-body {
+  font-size: 15.5px;
+  line-height: 1.82;
+}
+
+#wblp-overlay .wblp-body:focus-visible {
+  outline: 2px solid var(--wblp-marker);
+  outline-offset: -2px;
+}
+
+#wblp-overlay .wblp-body > :first-child {
+  margin-top: 0;
+}
+
+#wblp-overlay .wblp-body p {
+  margin: 0 0 0.68em;
+  overflow-wrap: anywhere;
+}
+
+#wblp-overlay .wblp-body h3,
+#wblp-overlay .wblp-body h4,
+#wblp-overlay .wblp-body h5,
+#wblp-overlay .wblp-body h6 {
+  margin: 1.05em 0 0.42em;
+  font-family: var(--wblp-serif);
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--wblp-body-heading);
+}
+
+#wblp-overlay .wblp-body h3 { font-size: 1.2em; }
+#wblp-overlay .wblp-body h4 { font-size: 1.1em; }
+#wblp-overlay .wblp-body h5,
+#wblp-overlay .wblp-body h6 { font-size: 1.03em; }
+
+#wblp-overlay .wblp-body .wblp-section {
+  margin: 1.05em 0 0.38em;
+  padding-bottom: 3px;
+  border-bottom: 1px dashed var(--wblp-divider);
+  font-family: var(--wblp-serif);
+  font-size: 1.04em;
+  font-weight: 700;
+  color: var(--wblp-body-heading);
+}
+
+#wblp-overlay .wblp-body ul,
+#wblp-overlay .wblp-body ol {
+  margin: 0.25em 0 0.72em;
+  padding-left: 1.3em;
+}
+
+#wblp-overlay .wblp-body li {
+  margin: 0.18em 0;
+  overflow-wrap: anywhere;
+}
+
+#wblp-overlay .wblp-body li::marker {
+  color: var(--wblp-marker);
+}
+
+#wblp-overlay .wblp-body code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--wblp-code-bg);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.91em;
+}
+
+#wblp-overlay .wblp-body pre.wblp-codeblock {
+  margin: 0.6em 0 0.8em;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--wblp-code-bg);
+  border: 1px solid var(--wblp-divider);
+  overflow-x: auto;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.88em;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#wblp-overlay .wblp-body strong {
+  color: var(--wblp-body-heading);
+  font-weight: 700;
+}
+
+#wblp-overlay .wblp-body blockquote {
+  margin: 0.6em 0;
+  padding: 2px 0 2px 12px;
+  border-left: 3px solid var(--wblp-marker);
+  color: var(--wblp-body-muted);
+}
+
+#wblp-overlay .wblp-body hr {
+  margin: 1em 0;
+  border: 0;
+  border-top: 1px solid var(--wblp-divider);
+}
+
+/* 弹窗内部关联词互跳链接 */
+#wblp-overlay .wblp-inner-link {
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--wblp-marker);
+  text-underline-offset: 3px;
+  border-radius: 2px;
+}
+
+#wblp-overlay .wblp-inner-link:hover {
+  background: var(--wblp-code-bg);
+}
+
+/* ---------- 同名条目选择 & 档案目录管理列表 ---------- */
+#wblp-overlay .wblp-choices {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#wblp-overlay .wblp-choice-btn {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--wblp-card-border);
+  border-radius: 7px;
+  background: var(--wblp-card-bg);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+#wblp-overlay .wblp-choice-btn:hover {
+  background: var(--wblp-card-hover);
+  border-color: var(--wblp-marker);
+}
+
+#wblp-overlay .wblp-choice-name {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+#wblp-overlay .wblp-choice-meta {
+  color: var(--wblp-body-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* 目录顶部搜索与分类栏 */
+#wblp-overlay .wblp-dir-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--wblp-divider);
+}
+
+#wblp-overlay .wblp-dir-search-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+#wblp-overlay .wblp-dir-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--wblp-card-border);
+  border-radius: 7px;
+  background: var(--wblp-input-bg);
+  color: var(--wblp-body-ink);
+  font-family: inherit;
+  font-size: 13.5px;
+}
+
+#wblp-overlay .wblp-dir-search:focus {
+  outline: 2px solid var(--wblp-marker);
+  outline-offset: 1px;
+}
+
+#wblp-overlay .wblp-dir-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+#wblp-overlay .wblp-chip {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--wblp-chip-bg);
+  color: var(--wblp-body-ink);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+#wblp-overlay .wblp-chip[aria-pressed="true"] {
+  background: var(--wblp-chip-active-bg);
+  color: var(--wblp-chip-active-ink);
+  font-weight: 600;
+}
+
+#wblp-overlay .wblp-dir-item {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--wblp-card-border);
+  border-radius: 8px;
+  background: var(--wblp-card-bg);
+}
+
+#wblp-overlay .wblp-dir-item:hover {
+  background: var(--wblp-card-hover);
+}
+
+#wblp-overlay .wblp-dir-item.is-muted {
+  opacity: 0.72;
+}
+
+#wblp-overlay .wblp-dir-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+#wblp-overlay .wblp-dir-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#wblp-overlay .wblp-lamp {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+#wblp-overlay .wblp-lamp.is-constant {
+  background: #3b82f6;
+  box-shadow: 0 0 4px rgba(59, 130, 246, 0.5);
+}
+
+#wblp-overlay .wblp-lamp.is-selective {
+  background: #22c55e;
+  box-shadow: 0 0 4px rgba(34, 197, 94, 0.5);
+}
+
+#wblp-overlay .wblp-lamp.is-disabled {
+  background: #9ca3af;
+}
+
+#wblp-overlay .wblp-dir-name {
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--wblp-body-heading);
+  overflow-wrap: anywhere;
+}
+
+#wblp-overlay .wblp-dir-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--wblp-chip-bg);
+  color: var(--wblp-body-muted);
+  font-size: 11px;
+}
+
+#wblp-overlay .wblp-dir-sub {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--wblp-body-muted);
+  overflow-wrap: anywhere;
+}
+
+#wblp-overlay .wblp-dir-side {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+#wblp-overlay .wblp-toggle-btn {
+  min-width: 74px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--wblp-card-border);
+  background: var(--wblp-chip-bg);
+  color: var(--wblp-body-ink);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+#wblp-overlay .wblp-toggle-btn[aria-pressed="true"] {
+  background: var(--wblp-chip-active-bg);
+  color: var(--wblp-chip-active-ink);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+#wblp-overlay .wblp-empty {
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--wblp-body-muted);
+  font-size: 13.5px;
+}
+
+/* ---------- 弹窗底部栏 ---------- */
+#wblp-overlay .wblp-foot {
+  flex-shrink: 0;
+  padding: 8px 18px;
+  border-top: 1px solid var(--wblp-border);
+  background: var(--wblp-foot-bg);
+  color: var(--wblp-head-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#wblp-overlay .wblp-body::-webkit-scrollbar {
+  width: 8px;
+}
+
+#wblp-overlay .wblp-body::-webkit-scrollbar-thumb {
+  background: var(--wblp-scrollbar);
+  border-radius: 4px;
+}
+
+/* ---------- 3. 酒馆扩展设置抽屉面板 ---------- */
+.wblp-settings-root .wblp-status-box {
+  margin: 6px 0 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(127, 127, 127, 0.12);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.wblp-settings-root .wblp-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.wblp-settings-root .wblp-btn-row .menu_button {
+  flex: 1 1 auto;
+  margin: 0;
+  width: auto;
+}
+
+.wblp-settings-root .wblp-group-title {
+  margin: 10px 0 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  opacity: 0.9;
+}
+
+.wblp-settings-root .wblp-check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 6px 10px;
+  margin-bottom: 8px;
+}
+
+.wblp-settings-root .wblp-check-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.wblp-settings-root .wblp-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 6px 0;
+  font-size: 13px;
+}
+
+.wblp-settings-root .wblp-field-row select,
+.wblp-settings-root .wblp-field-row input[type="number"] {
+  width: 150px;
+  max-width: 55%;
+}
+
+.wblp-settings-root textarea.wblp-textarea {
+  width: 100%;
+  min-height: 58px;
+  margin-top: 4px;
+  resize: vertical;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.wblp-settings-root .wblp-hint {
+  font-size: 11.5px;
+  opacity: 0.75;
+  line-height: 1.4;
+  margin: 2px 0 8px;
+}
+
+@media (max-width: 600px) {
+  #wblp-overlay {
+    padding: 20px 10px;
+    padding-top: max(20px, env(safe-area-inset-top));
+    padding-bottom: max(20px, env(safe-area-inset-bottom));
+  }
+  #wblp-overlay .wblp-dialog {
+    width: calc(100% - 4px);
+    max-height: 80vh;
+    max-height: 80dvh;
+  }
+  #wblp-overlay .wblp-head {
+    padding: 12px 15px 10px;
+  }
+  #wblp-overlay .wblp-body {
+    padding: 14px 15px 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #wblp-overlay .wblp-dialog {
+    animation: none;
+  }
+  #chat .mes_text [data-wblp-link] {
+    transition: none;
+  }
+}
+
+  </style>
+</head>
+<body>
+  <div class="sandbox-banner">
+    <div>
+      <strong>本地离线预览沙盒</strong>（用于免开酒馆快速体验扩展界面与压测，在酒馆内可通过 GitHub 仓库链接一键安装）
+      <span id="bench-output"></span>
+    </div>
+    <div class="sandbox-actions">
+      <button type="button" class="sb-btn" id="btn-sim-stream">模拟 AI 流式打字回复</button>
+      <button type="button" class="sb-btn" id="btn-sim-1000">一键压测：注入 1000 条世界书</button>
+    </div>
+  </div>
+
+  <div class="sandbox-layout">
+    <main class="chat-panel">
+      <div class="panel-heading">
+        <span>模拟酒馆聊天区（点击带下划线的词即可弹出设定）</span>
+        <span id="mes_stop" hidden style="color:#f59e0b;font-size:12px;">● AI 正在流式生成中（画线已暂缓）…</span>
+      </div>
+      <div id="chat">
+        <div class="mes user-mes" mesid="0" is_user="true">
+          <div class="mes-author">玩家（用户楼层默认不画线）</div>
+          <div class="mes_text"><p>我想打听一下克莱恩、白银城和茶棘的情报，另外现在的时间和状态怎么样？</p></div>
+        </div>
+        <div class="mes" mesid="1" is_user="false">
+          <div class="mes-author">叙事者 · 第 1 层</div>
+          <div class="mes_text">
+            <p>薄雾笼罩着廷根市的街道。桌上的羊皮卷记录着<strong>克莱恩</strong>留下的笔记，旁边还夹着一页关于神弃之地深处“白银城”的残缺拓片。</p>
+            <p>而在另一册跨界航海日志中，来自苍翠林苑的棘茶龙娘——茶棘正趴在吧台边打盹；哪怕只提到她的龙种名“棘茶龙”，也能直接唤出同一份角色档案。</p>
+          </div>
+        </div>
+        <div class="mes" mesid="2" is_user="false">
+          <div class="mes-author">叙事者 · 第 2 层（测试同名消歧与系统词防呆）</div>
+          <div class="mes_text">
+            <p>侍者低声提醒道：“店里有两位名叫罗兰的客人，点击‘罗兰’可以体验同名档案选择列表。至于你刚才随口问起的日常词‘时间’和系统初始化条目‘[InitVar]’，已被自动防呆静默，不会把普通句子画满虚线。”</p>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <aside class="side-panel">
+      <div class="panel-heading"><span>酒馆扩展设置面板预览</span></div>
+      <div id="extensions_settings2"></div>
+    </aside>
+  </div>
+
+  <script>
+    (() => {
+      const listeners = new Map();
+      const eventSource = {
+        on(evt, fn) {
+          if (!listeners.has(evt)) listeners.set(evt, new Set());
+          listeners.get(evt).add(fn);
+        },
+        once(evt, fn) {
+          const wrap = (...args) => { eventSource.removeListener(evt, wrap); fn(...args); };
+          eventSource.on(evt, wrap);
+        },
+        removeListener(evt, fn) {
+          listeners.get(evt)?.delete(fn);
+        },
+        emit(evt, ...args) {
+          for (const fn of [...(listeners.get(evt) || [])]) fn(...args);
+        }
+      };
+
+      const mockBooks = {
+        '诡秘与星港联合设定集': {
+          entries: {
+            '101': {
+              uid: 101,
+              comment: '[核心人物] 克莱恩·莫雷蒂 / 愚者',
+              key: ['塔罗会先生', '/^klein$/i'],
+              constant: true,
+              disable: false,
+              content: '<% /* 这是一段给模板引擎看的 EJS 脚本，净读视图会自动隐藏 */ const seq = 9; %>\n<!-- 内部防跑偏注释：不要剧透结局 -->\n<character_profile>\n<appearance>黑发褐瞳，常穿黑色正装与半高丝绸礼帽，气质温和而克制。</appearance>\n<background>最初来自廷根市的值夜者小队，在灰雾之上召集塔罗会，亦与远在神弃之地的白银城保持着跨越迷雾的联系（点击本句中的“廷根市”或“白银城”可体验弹窗内直接互跳与返回）。</background>\n</character_profile>\n\n【习惯细节】\n- 重视家人与同伴，习惯在行动前做占卜确认风险\n- 面对美食与经费账单时总有格外真实的生活气息'
+            },
+            '102': {
+              uid: 102,
+              comment: '【地点】廷根市',
+              key: ['廷根', '水仙花街'],
+              constant: false,
+              disable: false,
+              content: '鲁恩王国阿霍瓦郡的重要城市，拥有两所大学与繁忙的内河码头。\n\n- **代表街区**：水仙花街、铁十字街、佐特兰街\n- **关联人物**：克莱恩曾在此开启非凡者生涯。'
+            },
+            '103': {
+              uid: 103,
+              comment: 'REGION｜白银城',
+              key: ['六人议事团'],
+              constant: false,
+              disable: false,
+              content: '位于神弃之地的孤立城邦，居民在永夜与闪电的夹缝中坚守了数千年。\n\n> “在黑暗里举起火把的人，终会看见灰雾之上的回应。”'
+            },
+            '104': {
+              uid: 104,
+              comment: 'CL-01｜茶棘',
+              key: ['棘茶龙', '南侧·苍翠林苑'],
+              constant: true,
+              disable: false,
+              content: '### 茶棘（棘茶龙娘）\n栖息在苍翠林苑深处的慵懒龙娘，平时总是一副没睡醒的模样，一旦被打扰午睡就会同时释放麻痹、剧毒与烈焰三色吐息。\n\n1. 喜好：午后晒太阳、甜茶点心\n2. 警戒度：起床气极重，请勿贸然戳她的龙角'
+            },
+            '105': {
+              uid: 105,
+              comment: '[人物] 罗兰（灰堡王子）',
+              key: ['罗兰'],
+              constant: false,
+              disable: false,
+              content: '边陲小镇的领主，热衷于用蒸汽机与化学知识改造领地工业。'
+            },
+            '106': {
+              uid: 106,
+              comment: '[人物] 罗兰（图书馆收尾人）',
+              key: ['罗兰', '黑色噤默'],
+              constant: false,
+              disable: false,
+              content: '自称平平无奇的九阶收尾人，总是穿着一身整洁的黑色西装与{{user}}闲聊都市奇谈。'
+            },
+            '901': {
+              uid: 901,
+              comment: '[InitVar] 变量初始化',
+              key: ['时间', '状态'],
+              constant: true,
+              disable: false,
+              content: '{"世界":{"时间":"黄昏","状态":"平静"}}'
+            },
+            '902': {
+              uid: 902,
+              comment: '系统规则',
+              key: ['规则'],
+              constant: true,
+              disable: false,
+              content: '禁止代替{{user}}说话或替玩家做决定。'
+            }
+          }
+        }
+      };
+
+      const mockContext = {
+        name1: '旅行者',
+        name2: '沙盒测试卡',
+        characterId: 0,
+        characters: [
+          {
+            name: '沙盒测试卡',
+            avatar: 'sandbox_card.png',
+            data: {
+              extensions: { world: '诡秘与星港联合设定集' }
+            }
+          }
+        ],
+        chat: [
+          { is_user: true, mes: '我想打听一下克莱恩…' },
+          { is_user: false, mes: '薄雾笼罩着廷根市的街道…' },
+          { is_user: false, mes: '侍者低声提醒道…' }
+        ],
+        chatMetadata: {},
+        extensionSettings: {},
+        eventSource,
+        event_types: {
+          APP_READY: 'app_ready',
+          CHAT_CHANGED: 'chat_id_changed',
+          GENERATION_STARTED: 'generation_started',
+          GENERATION_ENDED: 'generation_ended',
+          GENERATION_STOPPED: 'generation_stopped',
+          CHARACTER_MESSAGE_RENDERED: 'character_message_rendered',
+          WORLDINFO_UPDATED: 'worldinfo_updated'
+        },
+        saveSettingsDebounced() {},
+        getRequestHeaders() { return {}; }
+      };
+
+      window.SillyTavern = {
+        getContext: () => mockContext
+      };
+      window.__SANDBOX_BOOKS__ = mockBooks;
+
+      const realFetch = window.fetch ? window.fetch.bind(window) : null;
+      window.fetch = async (url, opts) => {
+        if (String(url).includes('/api/worldinfo/get')) {
+          const body = JSON.parse(opts.body || '{}');
+          const book = mockBooks[body.name] || { entries: {} };
+          return {
+            ok: true,
+            async json() { return book; }
+          };
+        }
+        return realFetch ? realFetch(url, opts) : { ok: false };
+      };
+    })();
+  </script>
+
+  <script>
+    (() => {
+/**
+ * 世界书档案弹层 · 通用核心引擎（零 DOM 依赖，可供宿主扩展、离线沙盒与自动化测试共用）
+ *
+ * 核心职责：
+ * 1. 兼容 SillyTavern 原生 /api/worldinfo/get、卡片内置 character_book 与 Tavern Helper 三种条目结构；
+ * 2. 默认收录全部条目（常驻蓝灯 + 关键词绿灯），自动识别纯脚本/初始化条目做防呆静默，并支持按卡手动覆盖；
+ * 3. 使用基于字符编码的前缀字典树（AliasTrie）做 O(N) 最长词优先匹配，消除超长标题与数千关键词下的字符串切片卡顿；
+ * 4. 提供安全的结构化正文清洗与轻量排版解析，支持隐藏 EJS 模板噪声与一键切换原文。
+ */
+
+const EXTENSION_ID = 'st-worldbook-lore-popup';
+const EXTENSION_VERSION = '1.0.0';
+
+const DEFAULT_SETTINGS = Object.freeze({
+  enabled: true,
+  includeConstant: true,
+  includeSelective: true,
+  includeDisabled: false,
+  useEntryTitle: true,
+  useEntryKeys: true,
+  splitSlashAliases: true,
+  deriveDotPrefixAlias: true,
+  autoMuteCodeEntries: true,
+  minAliasLength: 2,
+  theme: 'parchment',        // 'parchment' | 'obsidian' | 'daylight'
+  underlineStyle: 'dotted',  // 'dotted' | 'solid' | 'pill'
+  fontSize: 'normal',        // 'normal' | 'large'
+  cleanPromptNoise: true,
+  enableInnerLinks: true,
+  sources: {
+    charPrimary: true,
+    charAdditional: true,
+    chatBook: true,
+    globalBooks: false,
+  },
+  globalExcludedWords: '',
+  honorificSuffixes: '',
+  cardProfiles: {},
+});
+
+const CATEGORY_WORDS = new Set([
+  '人物', '角色', '女主', '男主', '配角', '核心人物', '主要人物', '重要人物', 'NPC', 'npc',
+  '地点', '地区', '区域', '场景', '地图', '地名', '建筑', '据点',
+  '势力', '组织', '阵营', '宗门', '家族', '门派', '国家', '城邦',
+  '物品', '道具', '武器', '装备', '法宝', '奇物', '材料',
+  '技能', '能力', '魔法', '功法', '招式', '神通',
+  '种族', '怪物', '魔物', '生物', '龙种', '灵兽',
+  '历史', '事件', '传闻', '设定', '名词', '词条', '档案', '百科', '世界观',
+]);
+
+const SYSTEM_TITLE_PATTERNS = [
+  /^\s*\[?\s*(?:initvar|initialvariables|mvu[_\s-]*update|mvu[_\s-]*schema|mvu[_\s-]*init|ejs|regex|css|style|script)\b/i,
+  /^(?:系统规则|扮演规则|输出格式|输出规范|写作规范|文风规范|防跑偏|防代写|状态栏|状态栏格式|变量更新|变量规则|思维链|破限|全局指令|作者的话|更新日志|cot|system\s*prompt|jailbreak|format\s*rules?)$/i,
+  /(?:变量初始化|输出格式要求|禁止扮演玩家|状态栏渲染|正则说明)/i,
+];
+
+const XML_SECTION_LABELS = Object.freeze({
+  appearance: '外貌特征',
+  personality: '性格特点',
+  background: '背景经历',
+  history: '历史经历',
+  abilities: '能力与专长',
+  ability: '能力与专长',
+  skills: '技能',
+  relationships: '人际关系',
+  relationship: '人际关系',
+  equipment: '装备与持有物',
+  items: '相关物品',
+  description: '概述',
+  overview: '概述',
+  profile: '基本档案',
+  notes: '补充记录',
+  trivia: '轶事与细节',
+  traits: '特征',
+  speech: '言谈举止',
+  quotes: '代表台词',
+  location: '所在位置',
+  geography: '地理环境',
+  faction: '所属势力',
+  rules: '运作规则',
+});
+
+const XML_WRAPPER_TAGS = new Set([
+  'character', 'character_profile', 'npc', 'entry', 'lore', 'world_info',
+  'location', 'region', 'item', 'faction', 'archive', 'document', 'record', 'info',
+]);
+
+/**
+ * 合并用户设置与默认设置，保留未知字段，确保结构完整
+ */
+function mergeSettings(raw) {
+  const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const sources = (src.sources && typeof src.sources === 'object' && !Array.isArray(src.sources))
+    ? src.sources
+    : {};
+  const cardProfiles = (src.cardProfiles && typeof src.cardProfiles === 'object' && !Array.isArray(src.cardProfiles))
+    ? src.cardProfiles
+    : {};
+
+  return {
+    ...DEFAULT_SETTINGS,
+    ...src,
+    minAliasLength: Math.max(1, Math.min(20, Number(src.minAliasLength) || DEFAULT_SETTINGS.minAliasLength)),
+    sources: {
+      ...DEFAULT_SETTINGS.sources,
+      ...sources,
+    },
+    cardProfiles,
+  };
+}
+
+function getCardProfile(settings, cardKey) {
+  const key = String(cardKey || 'default').trim() || 'default';
+  const profiles = (settings && settings.cardProfiles) || {};
+  const raw = profiles[key];
+  if (!raw || typeof raw !== 'object') {
+    return { entryOverrides: {}, extraAliasesText: '', excludedWordsText: '' };
+  }
+  return {
+    entryOverrides: (raw.entryOverrides && typeof raw.entryOverrides === 'object') ? raw.entryOverrides : {},
+    extraAliasesText: typeof raw.extraAliasesText === 'string' ? raw.extraAliasesText : '',
+    excludedWordsText: typeof raw.excludedWordsText === 'string' ? raw.excludedWordsText : '',
+  };
+}
+
+function trimQuotes(str) {
+  return String(str || '').replace(/^[“”"'「『【《（(]+|[“”"'」』】》）)]+$/g, '').trim();
+}
+
+function splitWordList(text) {
+  if (!text) return [];
+  return String(text)
+    .split(/[,，、;；\r\n]+/)
+    .map(s => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * 解析单卡手动配置的额外别名文本：
+ * 每行格式：`条目标题 = 别名1, 别名2` 或 `条目标题: 别名1, 别名2`
+ */
+function parseExtraAliasesText(text) {
+  const map = new Map();
+  if (!text) return map;
+  const lines = String(text).split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith('//')) continue;
+    const match = /^([^=:：]+?)\s*[=:：]\s*(.+)$/.exec(line);
+    if (!match) continue;
+    const target = match[1].trim();
+    const aliases = splitWordList(match[2]);
+    if (!target || !aliases.length) continue;
+    if (!map.has(target)) map.set(target, []);
+    map.get(target).push(...aliases);
+  }
+  return map;
+}
+
+/**
+ * 智能拆解世界书条目标题中的分类/编号前缀
+ * 兼容：
+ * - `CL-01｜茶棘`、`REGION | 南侧·苍翠林苑`
+ * - `[人物] 爱丽丝`、`【地点】王都`
+ * - `人物：爱丽丝`、`NPC - 老杰克`（仅当冒号/短横线前是常见分类词或简短字母编号时拆分）
+ */
+function parseEntryTitle(rawTitle) {
+  const fullName = String(rawTitle || '').trim();
+  if (!fullName) return { fullName: '', category: '', display: '' };
+
+  // 1. 竖线分隔：`CL-01｜茶棘` 或 `地区 | 王都`
+  const pipeMatch = /^([^｜|]{1,24}?)\s*[｜|]\s*(.+)$/.exec(fullName);
+  if (pipeMatch) {
+    return {
+      fullName,
+      category: pipeMatch[1].trim(),
+      display: pipeMatch[2].trim(),
+    };
+  }
+
+  // 2. 方括号/书名号前缀：`[人物] 爱丽丝`、`【势力】拂晓`
+  const bracketMatch = /^(?:\[([^\]]{1,16})\]|【([^】]{1,16})】)\s*(.+)$/.exec(fullName);
+  if (bracketMatch) {
+    const cat = (bracketMatch[1] || bracketMatch[2] || '').trim();
+    const rest = bracketMatch[3].trim();
+    if (rest) {
+      return { fullName, category: cat, display: rest };
+    }
+  }
+
+  // 3. 分类词 + 冒号/短横线：`人物：爱丽丝`、`CHR-02: 薇尔莉特`
+  const colonMatch = /^([^\s:：\-—]{1,14})\s*(?:[:：]|-\s+|—\s*)\s*(.+)$/.exec(fullName);
+  if (colonMatch) {
+    const prefix = colonMatch[1].trim();
+    const rest = colonMatch[2].trim();
+    const isCodePrefix = /^[A-Za-z]{1,6}[-_]?\d{1,4}$/.test(prefix);
+    if (rest && (CATEGORY_WORDS.has(prefix) || isCodePrefix)) {
+      return { fullName, category: prefix, display: rest };
+    }
+  }
+
+  return { fullName, category: '', display: fullName };
+}
+
+/**
+ * 判断条目是否为纯脚本、变量初始化或纯系统控制指令（用于默认防呆静默）
+ */
+function detectCodeOrSystemEntry(fullName, display, content) {
+  const titleCheck = String(fullName || '').trim();
+  const displayCheck = String(display || '').trim();
+  for (const re of SYSTEM_TITLE_PATTERNS) {
+    if (re.test(titleCheck) || re.test(displayCheck)) {
+      return { autoMuted: true, reason: '系统规则或初始化条目' };
+    }
+  }
+
+  const rawBody = String(content || '').trim();
+  if (!rawBody) {
+    return { autoMuted: true, reason: '条目正文为空' };
+  }
+
+  // 整段是 JSON 对象/数组（常见于 MVU 变量表）
+  if ((rawBody.startsWith('{') && rawBody.endsWith('}')) || (rawBody.startsWith('[') && rawBody.endsWith(']'))) {
+    try {
+      JSON.parse(rawBody);
+      return { autoMuted: true, reason: '纯 JSON 数据条目' };
+    } catch {
+      // 非纯 JSON，继续按普通文本判断
+    }
+  }
+
+  // 剥离 EJS 脚本、HTML 注释和围栏代码块后，看是否还有自然语言正文
+  const stripped = rawBody
+    .replace(/<%[\s\S]*?%>/g, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/```[\s\S]*?```/g, '')
+    .trim();
+
+  if (stripped.length < 2) {
+    return { autoMuted: true, reason: '纯模板脚本或注释条目' };
+  }
+
+  return { autoMuted: false, reason: '' };
+}
+
+function isRegexLiteralKey(key) {
+  const s = String(key || '').trim();
+  return /^\/.+\/[gimsuy]*$/.test(s);
+}
+
+function extractRawKeys(raw) {
+  const out = [];
+  if (!raw || typeof raw !== 'object') return out;
+  const pushList = list => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.trim();
+      if (!trimmed || isRegexLiteralKey(trimmed)) continue;
+      // 兼容部分旧世界书把多个触发词写在同一字符串并用逗号分隔的情况
+      if (/[,，]/.test(trimmed) && trimmed.length > 6) {
+        splitWordList(trimmed).forEach(part => {
+          if (!isRegexLiteralKey(part)) out.push(part);
+        });
+      } else {
+        out.push(trimmed);
+      }
+    }
+  };
+
+  // Tavern Helper 格式: strategy.keys
+  if (raw.strategy && Array.isArray(raw.strategy.keys)) {
+    pushList(raw.strategy.keys);
+  }
+  // SillyTavern 原生格式: key (string[])
+  pushList(raw.key);
+  // Character Card V2/V3 character_book 格式: keys (string[])
+  pushList(raw.keys);
+
+  return [...new Set(out)];
+}
+
+/**
+ * 将三种来源（ST 原生 /api/worldinfo/get、character_book、Tavern Helper）统一为标准结构
+ */
+function normalizeRawEntry(raw, bookName = '当前世界书', fallbackIndex = 0) {
+  if (!raw || typeof raw !== 'object') return null;
+
+  const uid = raw.uid !== undefined && raw.uid !== null
+    ? String(raw.uid)
+    : (raw.id !== undefined && raw.id !== null ? String(raw.id) : String(fallbackIndex));
+
+  const keys = extractRawKeys(raw);
+  const rawTitle = String(raw.comment ?? raw.name ?? raw.title ?? '').trim() || keys[0] || `条目 #${uid}`;
+  const content = String(raw.content !== undefined ? raw.content : (raw.text !== undefined ? raw.text : ''));
+
+  // 启用状态兼容：原生 ST 用 disable: true，Tavern Helper 与 V2 卡用 enabled: false
+  const enabled = (raw.disable === true || raw.enabled === false) ? false : true;
+
+  // 常驻蓝灯 vs 关键词绿灯兼容
+  const isConstant = Boolean(
+    raw.constant === true ||
+    (raw.strategy && raw.strategy.type === 'constant')
+  );
+  const isVectorized = Boolean(
+    raw.vectorized === true ||
+    (raw.strategy && raw.strategy.type === 'vectorized')
+  );
+  const strategyType = isConstant ? 'constant' : (isVectorized ? 'vectorized' : 'selective');
+
+  const { fullName, category, display } = parseEntryTitle(rawTitle);
+  const id = `${bookName}::${uid}`;
+
+  return {
+    id,
+    uid,
+    bookName: String(bookName || '当前世界书'),
+    fullName: fullName || rawTitle,
+    category,
+    display: display || rawTitle,
+    keys,
+    content,
+    enabled,
+    strategyType,
+    order: Number.isFinite(Number(raw.order ?? raw.insertion_order))
+      ? Number(raw.order ?? raw.insertion_order)
+      : fallbackIndex,
+  };
+}
+
+function isValidKeyword(word, minLen, excludedSet) {
+  if (typeof word !== 'string') return false;
+  const w = word.trim();
+  if (w.length < minLen || w.length > 60) return false;
+  if (excludedSet && (excludedSet.has(w) || excludedSet.has(w.toLowerCase()))) return false;
+  if (isRegexLiteralKey(w)) return false;
+  if (/[{}\n\r]|<%|%>/.test(w)) return false;
+  // 纯数字或不含任何文字/字母的纯符号不建链
+  if (/^\d+$/.test(w)) return false;
+  if (!/[\p{L}\p{N}]/u.test(w)) return false;
+  return true;
+}
+
+function isChineseWord(word, minLen) {
+  return typeof word === 'string' && word.length >= Math.max(2, minLen) && /^[\u4e00-\u9fff]+$/.test(word);
+}
+
+/**
+ * 根据归一化条目与当前设置构建完整档案库（Roster）和字典树（Trie）
+ */
+function buildLoreDatabase(normalizedEntries, settingsInput, cardKey = 'default') {
+  const settings = mergeSettings(settingsInput);
+  const profile = getCardProfile(settings, cardKey);
+  const minLen = settings.minAliasLength;
+
+  const excludedWords = new Set([
+    ...splitWordList(settings.globalExcludedWords),
+    ...splitWordList(profile.excludedWordsText),
+    '无', '暂无', '未知', 'null', 'undefined', 'none',
+  ]);
+  for (const w of [...excludedWords]) excludedWords.add(w.toLowerCase());
+
+  const extraAliasesMap = parseExtraAliasesText(profile.extraAliasesText);
+  const honorifics = splitWordList(settings.honorificSuffixes);
+
+  const entries = [];
+  const entryMap = new Map();       // entry.id -> entryRecord
+  const directAliases = new Map();  // alias -> Set<entry.id>
+
+  for (const item of normalizedEntries || []) {
+    if (!item || !item.id || entryMap.has(item.id)) continue;
+
+    // 1. 按启用状态与蓝绿灯类型筛选是否进入当前列表
+    if (!item.enabled && !settings.includeDisabled) continue;
+    if (item.strategyType === 'constant' && !settings.includeConstant) continue;
+    if (item.strategyType !== 'constant' && !settings.includeSelective) continue;
+
+    // 2. 判断智能防呆状态与用户手动覆盖开关
+    const codeCheck = detectCodeOrSystemEntry(item.fullName, item.display, item.content);
+    const override = profile.entryOverrides[item.id] || null; // 'on' | 'off' | null
+    let linkActive = true;
+    let muteReason = '';
+
+    if (override === 'off') {
+      linkActive = false;
+      muteReason = '已手动关闭正文画线';
+    } else if (override === 'on') {
+      linkActive = true;
+      muteReason = '';
+    } else if (settings.autoMuteCodeEntries && codeCheck.autoMuted) {
+      linkActive = false;
+      muteReason = codeCheck.reason;
+    }
+
+    // 3. 收集候选关键词（标题、/ 拆分、世界书触发词、单卡自定义额外别名）
+    const titleParts = (settings.splitSlashAliases ? item.display.split(/\s*\/\s*/) : [item.display])
+      .map(s => s.trim())
+      .filter(Boolean);
+    const primaryTitle = titleParts[0] || item.display;
+
+    const candidateAliases = new Set();
+    if (settings.useEntryTitle) {
+      for (const part of titleParts) {
+        if (isValidKeyword(part, minLen, excludedWords)) candidateAliases.add(part);
+        const unquoted = trimQuotes(part);
+        if (unquoted && isValidKeyword(unquoted, minLen, excludedWords)) candidateAliases.add(unquoted);
+      }
+    }
+
+    if (settings.useEntryKeys && Array.isArray(item.keys)) {
+      for (const k of item.keys) {
+        if (isValidKeyword(k, minLen, excludedWords)) candidateAliases.add(k);
+        const unquoted = trimQuotes(k);
+        if (unquoted && isValidKeyword(unquoted, minLen, excludedWords)) candidateAliases.add(unquoted);
+      }
+    }
+
+    // 匹配单卡手动额外别名（支持填完整标题或去前缀后的显示标题）
+    const manualExtras = [
+      ...(extraAliasesMap.get(item.fullName) || []),
+      ...(extraAliasesMap.get(item.display) || []),
+      ...(extraAliasesMap.get(primaryTitle) || []),
+    ];
+    for (const extra of manualExtras) {
+      if (isValidKeyword(extra, minLen, excludedWords)) candidateAliases.add(extra);
+    }
+
+    const record = {
+      ...item,
+      title: primaryTitle,
+      parts: titleParts,
+      aliases: [...candidateAliases],
+      derivedAliases: [],
+      linkActive,
+      override,
+      autoMuted: codeCheck.autoMuted,
+      muteReason,
+    };
+
+    entries.push(record);
+    entryMap.set(record.id, record);
+
+    if (record.linkActive) {
+      for (const alias of record.aliases) {
+        if (!directAliases.has(alias)) directAliases.set(alias, new Set());
+        directAliases.get(alias).add(record.id);
+      }
+    }
+  }
+
+  // 4. 西幻/译名中间点首段简称（如“克莱恩·莫雷蒂” -> “克莱恩”），撞上已有正式别名则自动避让
+  if (settings.deriveDotPrefixAlias && settings.useEntryTitle) {
+    for (const record of entries) {
+      if (!record.linkActive) continue;
+      for (const part of record.parts) {
+        const cleanPart = trimQuotes(part);
+        const dotIdx = cleanPart.indexOf('·');
+        if (dotIdx <= 0) continue;
+        const prefix = cleanPart.slice(0, dotIdx).trim();
+        if (!isValidKeyword(prefix, minLen, excludedWords)) continue;
+        if (record.aliases.includes(prefix)) continue;
+        if (directAliases.has(prefix)) continue;
+        record.derivedAliases.push(prefix);
+      }
+    }
+  }
+
+  const aliasIndex = new Map(); // alias -> string[] (entryIds)
+  for (const [alias, idSet] of directAliases) {
+    aliasIndex.set(alias, [...idSet]);
+  }
+  for (const record of entries) {
+    if (!record.linkActive) continue;
+    for (const alias of record.derivedAliases) {
+      if (!aliasIndex.has(alias)) aliasIndex.set(alias, []);
+      const arr = aliasIndex.get(alias);
+      if (!arr.includes(record.id)) arr.push(record.id);
+    }
+  }
+
+  // 5. 可选称谓后缀扩展（如“五条” -> “五条老师”）
+  if (honorifics.length) {
+    const expanded = new Map();
+    for (const [alias, ids] of aliasIndex) {
+      if (!isChineseWord(alias, minLen)) continue;
+      if (honorifics.some(sfx => alias.endsWith(sfx))) continue;
+      for (const sfx of honorifics) {
+        const combined = alias + sfx;
+        if (!isValidKeyword(combined, minLen, excludedWords)) continue;
+        if (!expanded.has(combined)) expanded.set(combined, new Set());
+        ids.forEach(id => expanded.get(combined).add(id));
+      }
+    }
+    for (const [alias, idSet] of expanded) {
+      const prev = aliasIndex.get(alias) || [];
+      aliasIndex.set(alias, [...new Set([...prev, ...idSet])]);
+    }
+  }
+
+  // 6. 构建高性能字典树
+  const trie = new AliasTrie();
+  for (const [alias, ids] of aliasIndex) {
+    if (ids.length) trie.insert(alias, ids);
+  }
+
+  return {
+    entries,
+    entryMap,
+    aliasIndex,
+    trie,
+    stats: {
+      totalEntries: entries.length,
+      activeEntries: entries.filter(e => e.linkActive).length,
+      mutedEntries: entries.filter(e => !e.linkActive).length,
+      keywordCount: aliasIndex.size,
+    },
+  };
+}
+
+function isAsciiAlnumCode(code) {
+  return (
+    (code >= 48 && code <= 57) ||  // 0-9
+    (code >= 65 && code <= 90) ||  // A-Z
+    (code >= 97 && code <= 122)    // a-z
+  );
+}
+
+function checkWordBoundary(text, start, end) {
+  if (start > 0 && isAsciiAlnumCode(text.charCodeAt(start)) && isAsciiAlnumCode(text.charCodeAt(start - 1))) {
+    return false;
+  }
+  if (end < text.length && isAsciiAlnumCode(text.charCodeAt(end - 1)) && isAsciiAlnumCode(text.charCodeAt(end))) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 基于 UTF-16 字符编码跳转的前缀字典树（O(N) 扫描，零 slice 内存分配，最长词优先）
+ */
+class AliasTrie {
+  constructor() {
+    this.root = new Map();
+    this.size = 0;
+  }
+
+  insert(word, entryIds) {
+    if (typeof word !== 'string' || !word.length) return;
+    let map = this.root;
+    let node = null;
+    for (let i = 0; i < word.length; i++) {
+      const code = word.charCodeAt(i);
+      node = map.get(code);
+      if (!node) {
+        node = { children: new Map(), word: null, ids: null };
+        map.set(code, node);
+      }
+      map = node.children;
+    }
+    if (node) {
+      if (node.word === null) this.size++;
+      node.word = word;
+      node.ids = Array.isArray(entryIds) ? entryIds : [];
+    }
+  }
+
+  /**
+   * 扫描一段纯文本并返回所有不重叠的最长词命中区间
+   * @param {string} text
+   * @param {Set<string>|null} [excludeEntryIds] 可选：在弹窗内部互跳时排除当前正在浏览的词条自身
+   */
+  scan(text, excludeEntryIds = null) {
+    const out = [];
+    if (!text || !this.size) return out;
+    const len = text.length;
+    let i = 0;
+
+    while (i < len) {
+      let node = this.root.get(text.charCodeAt(i));
+      if (!node) {
+        i++;
+        continue;
+      }
+
+      let j = i;
+      let bestEnd = -1;
+      let bestWord = null;
+
+      while (node) {
+        const endPos = j + 1;
+        if (node.word !== null && checkWordBoundary(text, i, endPos)) {
+          const usable = !excludeEntryIds || (node.ids && node.ids.some(id => !excludeEntryIds.has(id)));
+          if (usable) {
+            bestEnd = endPos;
+            bestWord = node.word;
+          }
+        }
+        j++;
+        if (j >= len) break;
+        node = node.children.get(text.charCodeAt(j));
+      }
+
+      if (bestEnd !== -1) {
+        out.push({ start: i, end: bestEnd, alias: bestWord });
+        i = bestEnd;
+      } else {
+        i++;
+      }
+    }
+
+    return out;
+  }
+}
+
+/**
+ * 替换基础酒馆宏并按设置清洗世界书正文中的模板/XML标签噪声
+ */
+function prepareEntryContent(rawContent, options = {}) {
+  const user = options.userName || '你';
+  const charName = options.charName || '角色';
+  const cleanNoise = options.cleanPromptNoise !== false;
+
+  const macroReplaced = String(rawContent || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\{\{\s*user\s*\}\}/gi, user)
+    .replace(/\{\{\s*char\s*\}\}/gi, charName);
+
+  if (!cleanNoise) {
+    return { text: macroReplaced.trim(), hasCleanedDiff: false, rawText: macroReplaced.trim() };
+  }
+
+  let cleaned = macroReplaced
+    // 移除 EJS 模板逻辑块
+    .replace(/<%[\s\S]*?%>/g, '')
+    // 移除 HTML 注释
+    .replace(/<!--[\s\S]*?-->/g, '');
+
+  // 处理单独占一行的 XML/伪标签，将外层空壳剥离、字段标签转为可读小节标题
+  const lines = cleaned.split('\n').map(line => {
+    const trimmed = line.trim();
+    const openOnly = /^<([A-Za-z\u4e00-\u9fff][\w\u4e00-\u9fff.-]{0,30})>$/.exec(trimmed);
+    if (openOnly) {
+      const tag = openOnly[1];
+      const lower = tag.toLowerCase();
+      if (XML_WRAPPER_TAGS.has(lower)) return '';
+      if (XML_SECTION_LABELS[lower]) return `【${XML_SECTION_LABELS[lower]}】`;
+      if (/^[\u4e00-\u9fff]+$/.test(tag)) return `【${tag}】`;
+      return `【${tag.replace(/_/g, ' ')}】`;
+    }
+    const closeOnly = /^<\/([A-Za-z\u4e00-\u9fff][\w\u4e00-\u9fff.-]{0,30})>$/.exec(trimmed);
+    if (closeOnly) return '';
+
+    // 单行 `<tag>内容</tag>` 转为 `**标签**：内容`
+    const inlinePair = /^<([A-Za-z\u4e00-\u9fff][\w\u4e00-\u9fff.-]{0,24})>([^<\n]+)<\/\1>$/.exec(trimmed);
+    if (inlinePair) {
+      const rawTag = inlinePair[1];
+      const lower = rawTag.toLowerCase();
+      const label = XML_SECTION_LABELS[lower] || rawTag;
+      return `**${label}**：${inlinePair[2].trim()}`;
+    }
+    return line;
+  });
+
+  cleaned = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const rawTrimmed = macroReplaced.trim();
+
+  return {
+    text: cleaned || rawTrimmed,
+    rawText: rawTrimmed,
+    hasCleanedDiff: Boolean(cleaned && cleaned !== rawTrimmed),
+  };
+}
+
+
+/**
+ * 世界书档案弹层 (Worldbook Lore Popup) · SillyTavern 原生第三方扩展主入口
+ *
+ * 特性：
+ * - 纯前端显示层扩展：零 Token 消耗、不改动聊天存档、不注入提示词；
+ * - 原生 SillyTavern + Tavern Helper 双通道自动读取当前角色/聊天/全局世界书全量条目；
+ * - O(N) 字典树匹配 + 眼前楼层优先 + 历史楼层空闲分帧扫描 + 精准单楼层增量监听，杜绝大世界书与长存档卡顿；
+ * - 内置“档案目录与条目开关管理”及古籍羊皮纸 / 夜航黑曜 / 晨光素笺三套阅读皮肤。
+ */
+
+const OVERLAY_ID = 'wblp-overlay';
+const SETTINGS_PANEL_ID = 'wblp-extension-settings';
+const GLOBAL_API_NAME = 'WorldbookLorePopup';
+// 跳过代码块、按钮、链接、输入框，以及原版单卡脚本已包裹的 [data-wb-lore-link]（和平共处不重包）
+const SKIP_SELECTOR = [
+  'script', 'style', 'noscript', 'pre', 'code', 'textarea', 'select', 'option',
+  'button', 'a', 'iframe', 'summary', '.ap-upd-wrap',
+  '[contenteditable="true"]', '[data-wblp-link]', '[data-wblp-skip]',
+  '[data-wb-lore-link]', '[data-wb-lore-skip]',
+].join(',');
+
+const IMMEDIATE_RECENT_FLOORS = 6;
+const IDLE_BUDGET_MS = 8;
+
+const state = {
+  activated: false,
+  running: false,
+  streaming: false,
+  mutatingDom: false,
+  currentCardKey: 'default',
+  currentCardLabel: '未选择角色',
+  loadedBooks: [],
+  rawEntries: [],
+  bookCache: new Map(), // bookName -> rawEntry[]
+  db: {
+    entries: [],
+    entryMap: new Map(),
+    aliasIndex: new Map(),
+    trie: null,
+    stats: { totalEntries: 0, activeEntries: 0, mutedEntries: 0, keywordCount: 0 },
+  },
+  processedTexts: new WeakSet(),
+  idleQueue: [],
+  idleQueuedSet: new Set(),
+  idleHandle: null,
+  idleUsingRIC: false,
+  timers: new Set(),
+  docListeners: [],
+  stListeners: [],
+  observer: null,
+  observedRoot: null,
+  reloadSeq: 0,
+  modal: {
+    overlay: null,
+    dialog: null,
+    kickerEl: null,
+    backBtn: null,
+    rawToggleBtn: null,
+    dirBtn: null,
+    closeBtn: null,
+    titleEl: null,
+    subtitleEl: null,
+    bodyEl: null,
+    footLeftEl: null,
+    footRightEl: null,
+    opener: null,
+    isOpen: false,
+    prevOverflow: '',
+    vpCleanup: null,
+    viewMode: 'entry',     // 'entry' | 'chooser' | 'directory'
+    currentEntryId: null,
+    showingRaw: false,
+    historyStack: [],      // entryId[]
+    dirFilter: 'all',      // 'all' | 'active' | 'muted' | 'constant' | 'selective'
+    dirQuery: '',
+  },
+};
+
+/* ==================== 宿主上下文与设置持久化 ==================== */
+
+function getSTContext() {
+  try {
+    const st = globalThis.SillyTavern;
+    if (st && typeof st.getContext === 'function') return st.getContext();
+  } catch {}
+  return null;
+}
+
+function getHelper() {
+  try {
+    return globalThis.TavernHelper || null;
+  } catch {
+    return null;
+  }
+}
+
+function getSettings() {
+  const ctx = getSTContext();
+  if (!ctx || !ctx.extensionSettings) {
+    if (!state.fallbackSettings) state.fallbackSettings = mergeSettings(DEFAULT_SETTINGS);
+    return state.fallbackSettings;
+  }
+  const merged = mergeSettings(ctx.extensionSettings[EXTENSION_ID]);
+  ctx.extensionSettings[EXTENSION_ID] = merged;
+  return merged;
+}
+
+function saveSettings() {
+  const ctx = getSTContext();
+  if (ctx && typeof ctx.saveSettingsDebounced === 'function') {
+    ctx.saveSettingsDebounced();
+  }
+}
+
+function ensureCardProfileMut(cardKey) {
+  const settings = getSettings();
+  const key = String(cardKey || state.currentCardKey || 'default').trim() || 'default';
+  if (!settings.cardProfiles || typeof settings.cardProfiles !== 'object') {
+    settings.cardProfiles = {};
+  }
+  const normalized = getCardProfile(settings, key);
+  settings.cardProfiles[key] = normalized;
+  return normalized;
+}
+
+function applyRootAttributes() {
+  const settings = getSettings();
+  const root = document.documentElement;
+  if (!root) return;
+  root.setAttribute('data-wblp-theme', settings.theme || 'parchment');
+  root.setAttribute('data-wblp-underline', settings.underlineStyle || 'dotted');
+  if (state.modal.overlay) {
+    state.modal.overlay.setAttribute('data-theme', settings.theme || 'parchment');
+    state.modal.overlay.setAttribute('data-fontsize', settings.fontSize || 'normal');
+  }
+}
+
+function resolveCurrentCardIdentity() {
+  const ctx = getSTContext();
+  if (!ctx) return { key: 'default', label: '当前会话', charName: '角色', userName: '你' };
+  const userName = ctx.name1 || ctx.username || '你';
+
+  if (ctx.groupId && Array.isArray(ctx.groups)) {
+    const grp = ctx.groups.find(g => String(g.id) === String(ctx.groupId));
+    const grpName = (grp && grp.name) ? grp.name : String(ctx.groupId);
+    return {
+      key: `group::${ctx.groupId}`,
+      label: `群聊 · ${grpName}`,
+      charName: grpName,
+      userName,
+    };
+  }
+
+  const ch = Array.isArray(ctx.characters) && ctx.characterId !== undefined
+    ? ctx.characters[ctx.characterId]
+    : null;
+
+  if (ch) {
+    const idKey = ch.avatar || ch.name || String(ctx.characterId);
+    return {
+      key: `char::${idKey}`,
+      label: ch.name || idKey,
+      charName: ch.name || ctx.name2 || '角色',
+      userName,
+    };
+  }
+
+  return {
+    key: 'default',
+    label: ctx.name2 || '未选择角色',
+    charName: ctx.name2 || '角色',
+    userName,
+  };
+}
+
+/* ==================== 双通道世界书读取（原生 ST + Tavern Helper） ==================== */
+
+function addBookTarget(list, seen, name, roleLabel) {
+  const trimmed = typeof name === 'string' ? name.trim() : '';
+  if (!trimmed || seen.has(trimmed)) return;
+  seen.add(trimmed);
+  list.push({ name: trimmed, roleLabel });
+}
+
+async function discoverTargetWorldbooks(settings) {
+  const ctx = getSTContext();
+  const helper = getHelper();
+  const targets = [];
+  const seen = new Set();
+  const srcCfg = settings.sources || DEFAULT_SETTINGS.sources;
+
+  // 通道 1：若安装了 Tavern Helper，优先读取其封装的绑定关系
+  if (helper) {
+    try {
+      if ((srcCfg.charPrimary || srcCfg.charAdditional) && typeof helper.getCharWorldbookNames === 'function') {
+        const cw = await helper.getCharWorldbookNames('current');
+        if (typeof cw === 'string') {
+          if (srcCfg.charPrimary) addBookTarget(targets, seen, cw, '角色主书');
+        } else if (cw && typeof cw === 'object') {
+          if (srcCfg.charPrimary && cw.primary) addBookTarget(targets, seen, cw.primary, '角色主书');
+          if (srcCfg.charAdditional) {
+            const extra = cw.additional || cw.secondary || [];
+            if (Array.isArray(extra)) extra.forEach(n => addBookTarget(targets, seen, n, '附加世界书'));
+          }
+        }
+      }
+    } catch {}
+
+    try {
+      if (srcCfg.chatBook && typeof helper.getChatWorldbookName === 'function') {
+        const chatBook = await helper.getChatWorldbookName('current');
+        if (chatBook) addBookTarget(targets, seen, chatBook, '聊天世界书');
+      }
+    } catch {}
+
+    try {
+      if (srcCfg.globalBooks && typeof helper.getGlobalWorldbookNames === 'function') {
+        const globals = await helper.getGlobalWorldbookNames();
+        if (Array.isArray(globals)) globals.forEach(n => addBookTarget(targets, seen, n, '全局世界书'));
+      }
+    } catch {}
+  }
+
+  // 通道 2：原生 SillyTavern 上下文（无酒馆助手时完全独立工作，同时补齐群聊成员主书）
+  if (ctx) {
+    const findCharExtraBooks = ch => {
+      if (!ch || !srcCfg.charAdditional) return;
+      const wiSettings = ctx.worldInfo || globalThis.world_info;
+      const charLore = wiSettings && Array.isArray(wiSettings.charLore) ? wiSettings.charLore : [];
+      for (const item of charLore) {
+        if (!item) continue;
+        if (item.name === ch.avatar || item.name === ch.name) {
+          if (Array.isArray(item.extraBooks)) {
+            item.extraBooks.forEach(n => addBookTarget(targets, seen, n, '附加世界书'));
+          }
+        }
+      }
+    };
+
+    if (ctx.groupId && Array.isArray(ctx.groups) && Array.isArray(ctx.characters)) {
+      const grp = ctx.groups.find(g => String(g.id) === String(ctx.groupId));
+      const members = (grp && Array.isArray(grp.members)) ? grp.members : [];
+      for (const memberAvatar of members) {
+        const ch = ctx.characters.find(c => c && (c.avatar === memberAvatar || c.name === memberAvatar));
+        if (!ch) continue;
+        if (srcCfg.charPrimary) {
+          const primary = ch?.data?.extensions?.world;
+          addBookTarget(targets, seen, primary, `${ch.name || '成员'}主书`);
+        }
+        findCharExtraBooks(ch);
+      }
+    } else if (Array.isArray(ctx.characters) && ctx.characterId !== undefined) {
+      const ch = ctx.characters[ctx.characterId];
+      if (ch) {
+        if (srcCfg.charPrimary) {
+          const primary = ch?.data?.extensions?.world;
+          addBookTarget(targets, seen, primary, '角色主书');
+        }
+        findCharExtraBooks(ch);
+      }
+    }
+
+    if (srcCfg.chatBook && ctx.chatMetadata && ctx.chatMetadata.world_info) {
+      addBookTarget(targets, seen, ctx.chatMetadata.world_info, '聊天世界书');
+    }
+
+    if (srcCfg.globalBooks) {
+      const wiSettings = ctx.worldInfo || globalThis.world_info;
+      const globalList = (wiSettings && Array.isArray(wiSettings.globalSelect))
+        ? wiSettings.globalSelect
+        : (Array.isArray(globalThis.selected_world_info) ? globalThis.selected_world_info : null);
+      if (globalList) {
+        globalList.forEach(n => addBookTarget(targets, seen, n, '全局世界书'));
+      } else {
+        const domOpts = document.querySelectorAll('#world_info option:checked');
+        domOpts.forEach(opt => {
+          const text = (opt.textContent || '').trim();
+          if (text && text !== '--- None ---') addBookTarget(targets, seen, text, '全局世界书');
+        });
+      }
+    }
+  }
+
+  return targets;
+}
+
+async function fetchWorldbookRawEntries(bookName, useCache = true) {
+  if (!bookName) return [];
+  if (useCache && state.bookCache.has(bookName)) {
+    return state.bookCache.get(bookName);
+  }
+
+  const helper = getHelper();
+  if (helper && typeof helper.getWorldbook === 'function') {
+    try {
+      const res = await helper.getWorldbook(bookName);
+      const arr = Array.isArray(res) ? res : (res && Array.isArray(res.entries) ? res.entries : null);
+      if (arr) {
+        state.bookCache.set(bookName, arr);
+        return arr;
+      }
+    } catch {}
+  }
+
+  const ctx = getSTContext();
+  const headers = {
+    ...(ctx && typeof ctx.getRequestHeaders === 'function' ? ctx.getRequestHeaders() : {}),
+    'Content-Type': 'application/json',
+  };
+
+  try {
+    const resp = await fetch('/api/worldinfo/get', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: bookName }),
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      let arr = [];
+      if (Array.isArray(data)) arr = data;
+      else if (data && Array.isArray(data.entries)) arr = data.entries;
+      else if (data && data.entries && typeof data.entries === 'object') arr = Object.values(data.entries);
+      state.bookCache.set(bookName, arr);
+      return arr;
+    }
+  } catch {}
+
+  return [];
+}
+
+function readEmbeddedCharacterBookFallback(ctx) {
+  if (!ctx || !Array.isArray(ctx.characters) || ctx.characterId === undefined) return null;
+  const ch = ctx.characters[ctx.characterId];
+  const cb = ch && ch.data && ch.data.character_book;
+  if (!cb || !cb.entries) return null;
+  const entries = Array.isArray(cb.entries)
+    ? cb.entries
+    : (typeof cb.entries === 'object' ? Object.values(cb.entries) : []);
+  if (!entries.length) return null;
+  return {
+    bookName: cb.name || `${ch.name || '角色'}内置世界书`,
+    entries,
+  };
+}
+
+async function reloadWorldbooks(clearCache = false) {
+  if (!state.running) return;
+  const seq = ++state.reloadSeq;
+  if (clearCache) state.bookCache.clear();
+
+  const settings = getSettings();
+  const identity = resolveCurrentCardIdentity();
+  state.currentCardKey = identity.key;
+  state.currentCardLabel = identity.label;
+
+  const targets = await discoverTargetWorldbooks(settings);
+  if (seq !== state.reloadSeq || !state.running) return;
+
+  const normalized = [];
+  const loadedBooks = [];
+
+  for (const target of targets) {
+    const rawList = await fetchWorldbookRawEntries(target.name, !clearCache);
+    if (seq !== state.reloadSeq || !state.running) return;
+    if (rawList.length) {
+      loadedBooks.push({ name: target.name, roleLabel: target.roleLabel, count: rawList.length });
+      rawList.forEach((raw, idx) => {
+        const item = normalizeRawEntry(raw, target.name, idx);
+        if (item) normalized.push(item);
+      });
+    }
+  }
+
+  // 若外部世界书一本书都没读到，且勾选了角色主世界书，则回退读取角色卡内置的 character_book
+  if (!normalized.length && settings.sources?.charPrimary) {
+    const embedded = readEmbeddedCharacterBookFallback(getSTContext());
+    if (embedded) {
+      loadedBooks.push({ name: embedded.bookName, roleLabel: '卡片内置', count: embedded.entries.length });
+      embedded.entries.forEach((raw, idx) => {
+        const item = normalizeRawEntry(raw, embedded.bookName, idx);
+        if (item) normalized.push(item);
+      });
+    }
+  }
+
+  state.loadedBooks = loadedBooks;
+  state.rawEntries = normalized;
+  rebuildDatabaseAndRelink();
+}
+
+function rebuildDatabaseAndRelink() {
+  const settings = getSettings();
+  applyRootAttributes();
+  state.db = buildLoreDatabase(state.rawEntries, settings, state.currentCardKey);
+  updateSettingsPanelUI();
+  relinkAllMessages();
+  if (state.modal.isOpen && state.modal.viewMode === 'directory') {
+    renderDirectoryView();
+  }
+}
+
+/* ==================== 高性能防卡顿 DOM 扫描与增量队列 ==================== */
+
+function isHostStreaming() {
+  if (state.streaming) return true;
+  try {
+    if (globalThis.is_send_press === true) return true;
+    const stopBtn = document.getElementById('mes_stop');
+    if (stopBtn && stopBtn.offsetParent !== null && !stopBtn.hidden) return true;
+    if (document.querySelector('#chat .mes.streaming')) return true;
+  } catch {}
+  return false;
+}
+
+function shouldProcessMesText(mesText, ctx) {
+  if (!mesText || !mesText.isConnected) return false;
+  const mes = mesText.closest ? mesText.closest('.mes') : null;
+  if (!mes) return true;
+  const idAttr = mes.getAttribute('mesid');
+  const id = idAttr !== null ? Number(idAttr) : NaN;
+  if (ctx && Array.isArray(ctx.chat) && Number.isFinite(id) && ctx.chat[id]) {
+    if (ctx.chat[id].is_user || ctx.chat[id].is_system) return false;
+    return true;
+  }
+  if (mes.getAttribute('is_user') === 'true') return false;
+  if (mes.getAttribute('is_system') === 'true') return false;
+  if (mes.classList && mes.classList.contains('user-mes')) return false;
+  return true;
+}
+
+function wrapTextNode(textNode, trie) {
+  const text = textNode.nodeValue || '';
+  if (text.length < 2) return;
+  const matches = trie.scan(text);
+  if (!matches.length) return;
+
+  const frag = document.createDocumentFragment();
+  let last = 0;
+  for (const m of matches) {
+    if (m.start > last) {
+      const plain = document.createTextNode(text.slice(last, m.start));
+      state.processedTexts.add(plain);
+      frag.appendChild(plain);
+    }
+    const span = document.createElement('span');
+    span.setAttribute('data-wblp-link', m.alias);
+    span.setAttribute('role', 'button');
+    span.setAttribute('tabindex', '0');
+    span.setAttribute('aria-haspopup', 'dialog');
+    span.setAttribute('aria-label', `${m.alias}，查看世界书档案`);
+    span.setAttribute('title', '点击查看世界书档案');
+    span.textContent = text.slice(m.start, m.end);
+    if (span.firstChild) state.processedTexts.add(span.firstChild);
+    frag.appendChild(span);
+    last = m.end;
+  }
+  if (last < text.length) {
+    const tail = document.createTextNode(text.slice(last));
+    state.processedTexts.add(tail);
+    frag.appendChild(tail);
+  }
+  if (textNode.parentNode) {
+    textNode.parentNode.replaceChild(frag, textNode);
+  }
+}
+
+function scanSingleMesText(mesText) {
+  const settings = getSettings();
+  const trie = state.db.trie;
+  if (!settings.enabled || !trie || !trie.size || !mesText || !mesText.isConnected) return;
+
+  const walker = document.createTreeWalker(mesText, NodeFilter.SHOW_TEXT, null);
+  const targets = [];
+  let node = walker.nextNode();
+  while (node) {
+    if (node.nodeValue && node.nodeValue.trim() && !state.processedTexts.has(node)) {
+      const parent = node.parentElement;
+      if (parent && typeof parent.closest === 'function' && !parent.closest(SKIP_SELECTOR)) {
+        targets.push(node);
+      }
+    }
+    node = walker.nextNode();
+  }
+
+  if (!targets.length) return;
+  state.mutatingDom = true;
+  try {
+    for (const textNode of targets) {
+      if (!textNode.isConnected) continue;
+      state.processedTexts.add(textNode);
+      wrapTextNode(textNode, trie);
+    }
+  } finally {
+    state.mutatingDom = false;
+  }
+}
+
+function cancelIdleQueue() {
+  if (state.idleHandle !== null) {
+    if (state.idleUsingRIC && typeof globalThis.cancelIdleCallback === 'function') {
+      globalThis.cancelIdleCallback(state.idleHandle);
+    } else {
+      clearTimeout(state.idleHandle);
+    }
+    state.idleHandle = null;
+  }
+  state.idleQueue.length = 0;
+  state.idleQueuedSet.clear();
+}
+
+function scheduleIdleDrain() {
+  if (state.idleHandle !== null || !state.idleQueue.length) return;
+
+  const runBatch = deadline => {
+    state.idleHandle = null;
+    if (!state.running || !getSettings().enabled) {
+      cancelIdleQueue();
+      return;
+    }
+    if (isHostStreaming()) {
+      // 流式输出中暂缓，稍后再试
+      const t = setTimeout(() => {
+        state.timers.delete(t);
+        scheduleIdleDrain();
+      }, 240);
+      state.timers.add(t);
+      return;
+    }
+
+    const start = performance.now();
+    const ctx = getSTContext();
+    let processedCount = 0;
+
+    while (state.idleQueue.length > 0) {
+      const el = state.idleQueue.shift();
+      state.idleQueuedSet.delete(el);
+      if (shouldProcessMesText(el, ctx)) {
+        scanSingleMesText(el);
+      }
+      processedCount++;
+      const elapsed = performance.now() - start;
+      const outOfTime = deadline && typeof deadline.timeRemaining === 'function'
+        ? (deadline.timeRemaining() < 2 && processedCount >= 2)
+        : (elapsed >= IDLE_BUDGET_MS && processedCount >= 2);
+      if (outOfTime) break;
+    }
+
+    if (state.idleQueue.length > 0) {
+      scheduleIdleDrain();
+    }
+  };
+
+  if (typeof globalThis.requestIdleCallback === 'function') {
+    state.idleUsingRIC = true;
+    state.idleHandle = globalThis.requestIdleCallback(runBatch, { timeout: 300 });
+  } else {
+    state.idleUsingRIC = false;
+    state.idleHandle = setTimeout(() => runBatch(null), 16);
+  }
+}
+
+function enqueueMesText(mesText, immediate = false) {
+  if (!state.running || !getSettings().enabled || !mesText) return;
+  if (immediate && !isHostStreaming()) {
+    if (shouldProcessMesText(mesText, getSTContext())) {
+      scanSingleMesText(mesText);
+    }
+    return;
+  }
+  if (!state.idleQueuedSet.has(mesText)) {
+    state.idleQueuedSet.add(mesText);
+    state.idleQueue.push(mesText);
+  }
+  scheduleIdleDrain();
+}
+
+/**
+ * 扫描当前聊天区：最新 6 层（屏幕可视区）立即完成，更早的历史楼层按倒序放入空闲帧分批补齐
+ */
+function scanAllChatFloors() {
+  if (!state.running || !getSettings().enabled) return;
+  const trie = state.db.trie;
+  if (!trie || !trie.size) return;
+
+  const chat = document.getElementById('chat');
+  if (!chat) return;
+  const allNodes = [...chat.querySelectorAll('.mes_text')];
+  if (!allNodes.length) return;
+
+  const ctx = getSTContext();
+  const recentStart = Math.max(0, allNodes.length - IMMEDIATE_RECENT_FLOORS);
+
+  if (!isHostStreaming()) {
+    for (let i = allNodes.length - 1; i >= recentStart; i--) {
+      const el = allNodes[i];
+      if (shouldProcessMesText(el, ctx)) scanSingleMesText(el);
+    }
+  } else {
+    for (let i = allNodes.length - 1; i >= recentStart; i--) {
+      enqueueMesText(allNodes[i], false);
+    }
+  }
+
+  // 更早的历史楼层从近到远塞入空闲分帧队列
+  for (let i = recentStart - 1; i >= 0; i--) {
+    enqueueMesText(allNodes[i], false);
+  }
+}
+
+function unwrapAllLinks() {
+  const links = document.querySelectorAll('#chat [data-wblp-link]');
+  if (!links.length) return;
+  state.mutatingDom = true;
+  try {
+    const parentsToNormalize = new Set();
+    for (const link of links) {
+      const parent = link.parentNode;
+      if (!parent) continue;
+      parent.replaceChild(document.createTextNode(link.textContent || ''), link);
+      parentsToNormalize.add(parent);
+    }
+    // 合并相邻纯文本节点，确保重新建链时跨词不断裂
+    for (const parent of parentsToNormalize) {
+      try { parent.normalize(); } catch {}
+    }
+  } finally {
+    state.mutatingDom = false;
+  }
+}
+
+function relinkAllMessages() {
+  cancelIdleQueue();
+  unwrapAllLinks();
+  state.processedTexts = new WeakSet();
+  if (state.running && getSettings().enabled) {
+    scanAllChatFloors();
+  }
+}
+
+/* ==================== 档案阅读器与目录管理模态框 ==================== */
+
+function isTouchDevice() {
+  try {
+    return Boolean(globalThis.matchMedia && globalThis.matchMedia('(pointer: coarse)').matches);
+  } catch {
+    return false;
+  }
+}
+
+function syncModalViewport() {
+  const overlay = state.modal.overlay;
+  const dialog = state.modal.dialog;
+  if (!overlay || !dialog) return;
+  try {
+    const vv = globalThis.visualViewport;
+    const vpTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+    const vpLeft = vv ? Math.max(0, Math.round(vv.offsetLeft)) : 0;
+    const vpW = (vv && vv.width) ? Math.round(vv.width) : (globalThis.innerWidth || document.documentElement.clientWidth || 360);
+    const vpH = (vv && vv.height) ? Math.round(vv.height) : (globalThis.innerHeight || document.documentElement.clientHeight || 640);
+    const isMobile = vpW <= 600;
+
+    let topBarClear = 0;
+    const tb = document.getElementById('top-bar') || document.getElementById('top-settings-holder');
+    if (tb) {
+      const r = tb.getBoundingClientRect();
+      if (r.height > 0 && r.height < 120 && r.top >= -4 && r.top < 40) {
+        topBarClear = Math.round(r.bottom);
+      }
+    }
+
+    const padX = isMobile ? 10 : 16;
+    const padTop = isMobile ? Math.max(20, Math.min(topBarClear + 10, 68)) : 20;
+    const padBottom = isMobile ? 20 : 20;
+
+    overlay.style.top = `${vpTop}px`;
+    overlay.style.left = `${vpLeft}px`;
+    overlay.style.width = `${vpW}px`;
+    overlay.style.height = `${vpH}px`;
+    overlay.style.padding = `${padTop}px ${padX}px ${padBottom}px`;
+
+    const availH = Math.max(240, vpH - padTop - padBottom);
+    const maxH = isMobile ? Math.min(availH, Math.round(vpH * 0.82)) : Math.min(availH, 800);
+    dialog.style.maxHeight = `${maxH}px`;
+    dialog.style.width = `${Math.max(250, Math.min(650, vpW - padX * 2))}px`;
+  } catch {}
+}
+
+function bindModalViewport() {
+  if (state.modal.vpCleanup) return;
+  const onResize = () => { if (state.modal.isOpen) syncModalViewport(); };
+  globalThis.addEventListener('resize', onResize, { passive: true });
+  if (globalThis.visualViewport) {
+    globalThis.visualViewport.addEventListener('resize', onResize, { passive: true });
+    globalThis.visualViewport.addEventListener('scroll', onResize, { passive: true });
+  }
+  state.modal.vpCleanup = () => {
+    globalThis.removeEventListener('resize', onResize);
+    if (globalThis.visualViewport) {
+      globalThis.visualViewport.removeEventListener('resize', onResize);
+      globalThis.visualViewport.removeEventListener('scroll', onResize);
+    }
+    state.modal.vpCleanup = null;
+  };
+}
+
+function ensureModal() {
+  if (state.modal.overlay && state.modal.overlay.isConnected) return;
+  const existing = document.getElementById(OVERLAY_ID);
+  if (existing) existing.remove();
+
+  const settings = getSettings();
+  const overlay = document.createElement('div');
+  overlay.id = OVERLAY_ID;
+  overlay.hidden = true;
+  overlay.setAttribute('data-theme', settings.theme || 'parchment');
+  overlay.setAttribute('data-fontsize', settings.fontSize || 'normal');
+
+  const dialog = document.createElement('div');
+  dialog.className = 'wblp-dialog';
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('aria-labelledby', 'wblp-dialog-title');
+  dialog.setAttribute('tabindex', '-1');
+
+  const head = document.createElement('header');
+  head.className = 'wblp-head';
+
+  const headTop = document.createElement('div');
+  headTop.className = 'wblp-head-top';
+
+  const kicker = document.createElement('div');
+  kicker.className = 'wblp-kicker';
+
+  const actions = document.createElement('div');
+  actions.className = 'wblp-head-actions';
+
+  const backBtn = document.createElement('button');
+  backBtn.type = 'button';
+  backBtn.className = 'wblp-action-btn';
+  backBtn.textContent = '← 返回';
+  backBtn.hidden = true;
+  backBtn.addEventListener('click', () => {
+    const prevId = state.modal.historyStack.pop();
+    if (prevId && state.db.entryMap.has(prevId)) {
+      showEntryById(prevId, state.modal.opener, false);
+    }
+  });
+
+  const rawToggleBtn = document.createElement('button');
+  rawToggleBtn.type = 'button';
+  rawToggleBtn.className = 'wblp-action-btn';
+  rawToggleBtn.textContent = '查看原文';
+  rawToggleBtn.hidden = true;
+  rawToggleBtn.addEventListener('click', () => {
+    state.modal.showingRaw = !state.modal.showingRaw;
+    if (state.modal.currentEntryId) {
+      renderCurrentEntryBody();
+    }
+  });
+
+  const dirBtn = document.createElement('button');
+  dirBtn.type = 'button';
+  dirBtn.className = 'wblp-action-btn';
+  dirBtn.textContent = '档案目录';
+  dirBtn.addEventListener('click', () => {
+    openDirectoryModal(state.modal.opener);
+  });
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'wblp-close';
+  closeBtn.setAttribute('aria-label', '关闭弹窗');
+  closeBtn.textContent = '×';
+  closeBtn.addEventListener('click', () => closeModal());
+
+  actions.append(backBtn, rawToggleBtn, dirBtn, closeBtn);
+  headTop.append(kicker, actions);
+
+  const titleEl = document.createElement('h2');
+  titleEl.className = 'wblp-title';
+  titleEl.id = 'wblp-dialog-title';
+
+  const subtitleEl = document.createElement('div');
+  subtitleEl.className = 'wblp-subtitle';
+  subtitleEl.hidden = true;
+
+  head.append(headTop, titleEl, subtitleEl);
+
+  const body = document.createElement('div');
+  body.className = 'wblp-body';
+  body.setAttribute('tabindex', '0');
+  body.setAttribute('aria-label', '档案内容');
+
+  const foot = document.createElement('footer');
+  foot.className = 'wblp-foot';
+  const footLeft = document.createElement('span');
+  const footRight = document.createElement('span');
+  foot.append(footLeft, footRight);
+
+  dialog.append(head, body, foot);
+  overlay.appendChild(dialog);
+
+  overlay.addEventListener('click', ev => {
+    if (ev.target === overlay) {
+      closeModal();
+      return;
+    }
+    const target = ev.target;
+    if (!target || typeof target.closest !== 'function') return;
+
+    const chooseBtn = target.closest('[data-wblp-choose]');
+    if (chooseBtn) {
+      ev.preventDefault();
+      const entryId = chooseBtn.getAttribute('data-wblp-choose');
+      if (entryId) showEntryById(entryId, state.modal.opener, false);
+      return;
+    }
+
+    const innerLink = target.closest('[data-wblp-inner]');
+    if (innerLink) {
+      ev.preventDefault();
+      const alias = innerLink.getAttribute('data-wblp-inner');
+      if (alias) activateAlias(alias, state.modal.opener, state.modal.currentEntryId);
+    }
+  });
+
+  (document.documentElement || document.body).appendChild(overlay);
+  Object.assign(state.modal, {
+    overlay,
+    dialog,
+    kickerEl: kicker,
+    backBtn,
+    rawToggleBtn,
+    dirBtn,
+    closeBtn,
+    titleEl,
+    subtitleEl,
+    bodyEl: body,
+    footLeftEl: footLeft,
+    footRightEl: footRight,
+  });
+}
+
+function openModalShell(opener) {
+  ensureModal();
+  applyRootAttributes();
+  const m = state.modal;
+  if (!m.overlay) return;
+  if (!m.isOpen) {
+    m.opener = opener || null;
+    m.prevOverflow = document.body ? document.body.style.overflow : '';
+    if (document.body) document.body.style.overflow = 'hidden';
+    m.overlay.hidden = false;
+    m.isOpen = true;
+    syncModalViewport();
+    bindModalViewport();
+  } else if (opener) {
+    m.opener = opener;
+    syncModalViewport();
+  }
+}
+
+function closeModal() {
+  const m = state.modal;
+  if (!m.isOpen) return;
+  const opener = m.opener;
+  m.isOpen = false;
+  m.historyStack = [];
+  m.currentEntryId = null;
+  if (m.vpCleanup) m.vpCleanup();
+  if (m.overlay) m.overlay.hidden = true;
+  if (m.bodyEl) m.bodyEl.textContent = '';
+  if (document.body) document.body.style.overflow = m.prevOverflow || '';
+  m.opener = null;
+  if (!isTouchDevice() && opener && opener.isConnected && typeof opener.focus === 'function') {
+    try { opener.focus({ preventScroll: true }); } catch {}
+  }
+}
+
+/* ---------- 安全富文本排版 + 弹窗内关联词互跳 ---------- */
+
+function appendInlineWithLinks(parent, text, currentEntryId) {
+  const settings = getSettings();
+  const trie = (settings.enableInnerLinks && state.db.trie && currentEntryId) ? state.db.trie : null;
+  const excludeSet = currentEntryId ? new Set([currentEntryId]) : null;
+
+  const appendPlainWithInnerLinks = segment => {
+    if (!segment) return;
+    if (!trie) {
+      parent.appendChild(document.createTextNode(segment));
+      return;
+    }
+    const hits = trie.scan(segment, excludeSet);
+    if (!hits.length) {
+      parent.appendChild(document.createTextNode(segment));
+      return;
+    }
+    let pos = 0;
+    for (const h of hits) {
+      if (h.start > pos) {
+        parent.appendChild(document.createTextNode(segment.slice(pos, h.start)));
+      }
+      const span = document.createElement('span');
+      span.className = 'wblp-inner-link';
+      span.setAttribute('data-wblp-inner', h.alias);
+      span.setAttribute('role', 'button');
+      span.setAttribute('tabindex', '0');
+      span.setAttribute('title', `跳转查看：${h.alias}`);
+      span.textContent = segment.slice(h.start, h.end);
+      parent.appendChild(span);
+      pos = h.end;
+    }
+    if (pos < segment.length) {
+      parent.appendChild(document.createTextNode(segment.slice(pos)));
+    }
+  };
+
+  const src = String(text || '');
+  const re = /(\*\*[^*\n]+\*\*|`[^`\n]+`)/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    if (m.index > last) appendPlainWithInnerLinks(src.slice(last, m.index));
+    const token = m[0];
+    if (token.startsWith('**')) {
+      const strong = document.createElement('strong');
+      appendPlainWithInnerLinks.call(null, ''); // 保持结构清晰
+      strong.textContent = token.slice(2, -2);
+      parent.appendChild(strong);
+    } else {
+      const code = document.createElement('code');
+      code.textContent = token.slice(1, -1);
+      parent.appendChild(code);
+    }
+    last = m.index + token.length;
+  }
+  if (last < src.length) appendPlainWithInnerLinks(src.slice(last));
+}
+
+function renderRichLoreText(container, text, currentEntryId) {
+  container.textContent = '';
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  let list = null;
+  let inFence = false;
+  let fenceLines = [];
+
+  const closeList = () => { list = null; };
+  const flushFence = () => {
+    if (!fenceLines.length) return;
+    const pre = document.createElement('pre');
+    pre.className = 'wblp-codeblock';
+    pre.textContent = fenceLines.join('\n');
+    container.appendChild(pre);
+    fenceLines = [];
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+
+    if (trimmed.startsWith('```')) {
+      closeList();
+      if (inFence) {
+        flushFence();
+        inFence = false;
+      } else {
+        inFence = true;
+      }
+      continue;
+    }
+    if (inFence) {
+      fenceLines.push(rawLine);
+      continue;
+    }
+
+    if (!trimmed) {
+      closeList();
+      continue;
+    }
+
+    const heading = /^(#{1,6})\s+(.+)$/.exec(trimmed);
+    if (heading) {
+      closeList();
+      const level = Math.min(6, heading[1].length + 2);
+      const h = document.createElement(`h${level}`);
+      appendInlineWithLinks(h, heading[2], currentEntryId);
+      container.appendChild(h);
+      continue;
+    }
+
+    const section = /^【(.+)】$/.exec(trimmed);
+    if (section) {
+      closeList();
+      const div = document.createElement('div');
+      div.className = 'wblp-section';
+      appendInlineWithLinks(div, section[0], currentEntryId);
+      container.appendChild(div);
+      continue;
+    }
+
+    if (/^-{3,}$/.test(trimmed)) {
+      closeList();
+      container.appendChild(document.createElement('hr'));
+      continue;
+    }
+
+    const ulMatch = /^[-*•]\s+(.+)$/.exec(trimmed);
+    if (ulMatch) {
+      if (!list || list.tagName !== 'UL') {
+        list = document.createElement('ul');
+        container.appendChild(list);
+      }
+      const li = document.createElement('li');
+      appendInlineWithLinks(li, ulMatch[1], currentEntryId);
+      list.appendChild(li);
+      continue;
+    }
+
+    const olMatch = /^\d+[.、)]\s*(.+)$/.exec(trimmed);
+    if (olMatch) {
+      if (!list || list.tagName !== 'OL') {
+        list = document.createElement('ol');
+        container.appendChild(list);
+      }
+      const li = document.createElement('li');
+      appendInlineWithLinks(li, olMatch[1], currentEntryId);
+      list.appendChild(li);
+      continue;
+    }
+
+    const quote = /^>\s?(.*)$/.exec(trimmed);
+    if (quote) {
+      closeList();
+      const q = document.createElement('blockquote');
+      appendInlineWithLinks(q, quote[1], currentEntryId);
+      container.appendChild(q);
+      continue;
+    }
+
+    closeList();
+    const p = document.createElement('p');
+    appendInlineWithLinks(p, trimmed, currentEntryId);
+    container.appendChild(p);
+  }
+
+  if (inFence) flushFence();
+  if (!container.childNodes.length) {
+    const empty = document.createElement('div');
+    empty.className = 'wblp-empty';
+    empty.textContent = '该条目暂无正文内容。';
+    container.appendChild(empty);
+  }
+}
+
+function renderCurrentEntryBody() {
+  const m = state.modal;
+  const entry = state.db.entryMap.get(m.currentEntryId);
+  if (!entry || !m.bodyEl) return;
+
+  const settings = getSettings();
+  const identity = resolveCurrentCardIdentity();
+  const prepared = prepareEntryContent(entry.content, {
+    userName: identity.userName,
+    charName: identity.charName,
+    cleanPromptNoise: settings.cleanPromptNoise && !m.showingRaw,
+  });
+
+  // 只有当条目确实含有被清洗掉的模板/标签噪声时，才展示“查看原文/净读视图”切换按钮
+  const probeClean = prepareEntryContent(entry.content, {
+    userName: identity.userName,
+    charName: identity.charName,
+    cleanPromptNoise: true,
+  });
+
+  if (settings.cleanPromptNoise && probeClean.hasCleanedDiff) {
+    m.rawToggleBtn.hidden = false;
+    m.rawToggleBtn.textContent = m.showingRaw ? '净读视图' : '查看原文';
+  } else {
+    m.rawToggleBtn.hidden = true;
+  }
+
+  renderRichLoreText(m.bodyEl, m.showingRaw ? probeClean.rawText : prepared.text, entry.id);
+  m.bodyEl.scrollTop = 0;
+}
+
+function showEntryById(entryId, opener, pushCurrentToHistory = false) {
+  const entry = state.db.entryMap.get(entryId);
+  if (!entry) return;
+
+  const m = state.modal;
+  if (pushCurrentToHistory && m.isOpen && m.viewMode === 'entry' && m.currentEntryId && m.currentEntryId !== entryId) {
+    m.historyStack.push(m.currentEntryId);
+  }
+
+  openModalShell(opener);
+  m.viewMode = 'entry';
+  m.currentEntryId = entryId;
+  m.showingRaw = false;
+
+  const kickerParts = [entry.bookName || '世界书档案'];
+  if (entry.category) kickerParts.push(entry.category);
+  kickerParts.push(entry.strategyType === 'constant' ? '常驻设定' : '触发词条');
+  m.kickerEl.textContent = kickerParts.join(' · ');
+
+  m.backBtn.hidden = m.historyStack.length === 0;
+  m.dirBtn.hidden = false;
+  m.titleEl.textContent = entry.title;
+
+  const otherNames = [...new Set([...entry.parts.slice(1), ...entry.aliases, ...entry.derivedAliases])]
+    .filter(n => n && n !== entry.title)
+    .slice(0, 8);
+  if (otherNames.length) {
+    m.subtitleEl.textContent = `关联词：${otherNames.join(' / ')}`;
+    m.subtitleEl.hidden = false;
+  } else {
+    m.subtitleEl.textContent = '';
+    m.subtitleEl.hidden = true;
+  }
+
+  m.footLeftEl.textContent = '资料取自当前绑定世界书，纯本地展示，不消耗模型上下文。';
+  m.footRightEl.textContent = entry.linkActive ? '正文画线：已开启' : `正文画线：已静默（${entry.muteReason || '未启用'}）`;
+
+  renderCurrentEntryBody();
+  syncModalViewport();
+  if (!isTouchDevice() && m.closeBtn) {
+    try { m.closeBtn.focus({ preventScroll: true }); } catch {}
+  }
+}
+
+function openChooserModal(alias, candidateIds, opener) {
+  openModalShell(opener);
+  const m = state.modal;
+  m.viewMode = 'chooser';
+  m.currentEntryId = null;
+  m.backBtn.hidden = m.historyStack.length === 0;
+  m.rawToggleBtn.hidden = true;
+  m.dirBtn.hidden = false;
+
+  m.kickerEl.textContent = '同名档案选择';
+  m.titleEl.textContent = alias;
+  m.subtitleEl.textContent = `共有 ${candidateIds.length} 条世界书档案匹配该词，请选择要查阅的条目：`;
+  m.subtitleEl.hidden = false;
+
+  m.bodyEl.textContent = '';
+  const ul = document.createElement('ul');
+  ul.className = 'wblp-choices';
+
+  for (const id of candidateIds) {
+    const entry = state.db.entryMap.get(id);
+    if (!entry) continue;
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'wblp-choice-btn';
+    btn.setAttribute('data-wblp-choose', entry.id);
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'wblp-choice-name';
+    nameSpan.textContent = entry.fullName;
+
+    const metaSpan = document.createElement('span');
+    metaSpan.className = 'wblp-choice-meta';
+    metaSpan.textContent = [entry.bookName, entry.category].filter(Boolean).join(' · ');
+
+    btn.append(nameSpan, metaSpan);
+    li.appendChild(btn);
+    ul.appendChild(li);
+  }
+
+  m.bodyEl.appendChild(ul);
+  m.bodyEl.scrollTop = 0;
+  m.footLeftEl.textContent = '提示：可在“档案目录”中关闭不需要参与画线的同名条目。';
+  m.footRightEl.textContent = '';
+  syncModalViewport();
+}
+
+function activateAlias(alias, opener, fromEntryId = null) {
+  const trimmed = String(alias || '').trim();
+  if (!trimmed) return;
+  let candidates = (state.db.aliasIndex.get(trimmed) || []).filter(id => id !== fromEntryId);
+  if (!candidates.length) return;
+
+  // 若有多个候选，优先精确匹配显示标题的条目
+  if (candidates.length > 1) {
+    const exact = candidates.filter(id => {
+      const e = state.db.entryMap.get(id);
+      return e && (e.title === trimmed || e.display === trimmed);
+    });
+    if (exact.length === 1) candidates = exact;
+  }
+
+  if (candidates.length === 1) {
+    showEntryById(candidates[0], opener, Boolean(fromEntryId));
+  } else {
+    if (fromEntryId) state.modal.historyStack.push(fromEntryId);
+    openChooserModal(trimmed, candidates, opener);
+  }
+}
+
+/* ---------- 档案目录 & 单条目开关管理视图 ---------- */
+
+function toggleSingleEntryOverride(entryId) {
+  const entry = state.db.entryMap.get(entryId);
+  if (!entry) return;
+  const profile = ensureCardProfileMut(state.currentCardKey);
+  const nextActive = !entry.linkActive;
+  profile.entryOverrides[entryId] = nextActive ? 'on' : 'off';
+  saveSettings();
+  rebuildDatabaseAndRelink();
+}
+
+function resetCardEntryOverrides() {
+  const profile = ensureCardProfileMut(state.currentCardKey);
+  profile.entryOverrides = {};
+  saveSettings();
+  rebuildDatabaseAndRelink();
+}
+
+function renderDirectoryView() {
+  const m = state.modal;
+  if (!m.bodyEl) return;
+
+  const entries = state.db.entries;
+  const stats = state.db.stats;
+  const profile = getCardProfile(getSettings(), state.currentCardKey);
+  const hasManualOverrides = Object.keys(profile.entryOverrides || {}).length > 0;
+
+  m.kickerEl.textContent = `档案目录 · ${state.currentCardLabel}`;
+  m.titleEl.textContent = '世界书条目总览与画线开关';
+  m.subtitleEl.textContent = `共收录 ${stats.totalEntries} 条设定（已开启画线 ${stats.activeEntries} 条，已静默 ${stats.mutedEntries} 条，合计 ${stats.keywordCount} 个可点击词）`;
+  m.subtitleEl.hidden = false;
+  m.backBtn.hidden = m.historyStack.length === 0;
+  m.rawToggleBtn.hidden = true;
+  m.dirBtn.hidden = true;
+
+  m.bodyEl.textContent = '';
+
+  const toolbar = document.createElement('div');
+  toolbar.className = 'wblp-dir-toolbar';
+
+  const searchRow = document.createElement('div');
+  searchRow.className = 'wblp-dir-search-row';
+
+  const searchInput = document.createElement('input');
+  searchInput.type = 'search';
+  searchInput.className = 'wblp-dir-search';
+  searchInput.placeholder = '搜索条目标题、触发词、分类或所属世界书…';
+  searchInput.value = m.dirQuery || '';
+
+  searchRow.appendChild(searchInput);
+  if (hasManualOverrides) {
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'wblp-toggle-btn';
+    resetBtn.textContent = '恢复默认判断';
+    resetBtn.addEventListener('click', () => resetCardEntryOverrides());
+    searchRow.appendChild(resetBtn);
+  }
+
+  const filterRow = document.createElement('div');
+  filterRow.className = 'wblp-dir-filters';
+  const filters = [
+    ['all', `全部 (${stats.totalEntries})`],
+    ['active', `已画线 (${stats.activeEntries})`],
+    ['muted', `已静默 (${stats.mutedEntries})`],
+    ['constant', `蓝灯常驻 (${entries.filter(e => e.strategyType === 'constant').length})`],
+    ['selective', `绿灯触发 (${entries.filter(e => e.strategyType !== 'constant').length})`],
+  ];
+
+  const listWrap = document.createElement('div');
+  listWrap.className = 'wblp-choices';
+
+  const renderListItems = () => {
+    listWrap.textContent = '';
+    const q = (m.dirQuery || '').trim().toLowerCase();
+    const filtered = entries.filter(e => {
+      if (m.dirFilter === 'active' && !e.linkActive) return false;
+      if (m.dirFilter === 'muted' && e.linkActive) return false;
+      if (m.dirFilter === 'constant' && e.strategyType !== 'constant') return false;
+      if (m.dirFilter === 'selective' && e.strategyType === 'constant') return false;
+      if (!q) return true;
+      return (
+        e.fullName.toLowerCase().includes(q) ||
+        e.bookName.toLowerCase().includes(q) ||
+        e.category.toLowerCase().includes(q) ||
+        e.aliases.some(a => a.toLowerCase().includes(q)) ||
+        e.derivedAliases.some(a => a.toLowerCase().includes(q))
+      );
+    });
+
+    if (!filtered.length) {
+      const empty = document.createElement('div');
+      empty.className = 'wblp-empty';
+      empty.textContent = entries.length
+        ? '没有符合当前筛选条件的世界书条目。'
+        : '当前角色/会话尚未检测到绑定的世界书条目。';
+      listWrap.appendChild(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const entry of filtered) {
+      const row = document.createElement('div');
+      row.className = `wblp-dir-item${entry.linkActive ? '' : ' is-muted'}`;
+
+      const mainBtn = document.createElement('button');
+      mainBtn.type = 'button';
+      mainBtn.className = 'wblp-dir-main';
+      mainBtn.setAttribute('title', '点击查阅该条目正文');
+      mainBtn.addEventListener('click', () => {
+        showEntryById(entry.id, m.opener, false);
+      });
+
+      const titleRow = document.createElement('div');
+      titleRow.className = 'wblp-dir-title-row';
+
+      const lamp = document.createElement('span');
+      lamp.className = `wblp-lamp ${!entry.enabled ? 'is-disabled' : (entry.strategyType === 'constant' ? 'is-constant' : 'is-selective')}`;
+      lamp.setAttribute('title', !entry.enabled ? '世界书中已停用' : (entry.strategyType === 'constant' ? '蓝灯常驻条目' : '绿灯关键词条目'));
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'wblp-dir-name';
+      nameEl.textContent = entry.display;
+
+      titleRow.append(lamp, nameEl);
+      if (entry.category) {
+        const catTag = document.createElement('span');
+        catTag.className = 'wblp-dir-tag';
+        catTag.textContent = entry.category;
+        titleRow.appendChild(catTag);
+      }
+      if (state.loadedBooks.length > 1) {
+        const bookTag = document.createElement('span');
+        bookTag.className = 'wblp-dir-tag';
+        bookTag.textContent = entry.bookName;
+        titleRow.appendChild(bookTag);
+      }
+
+      const subRow = document.createElement('div');
+      subRow.className = 'wblp-dir-sub';
+      const allWords = [...entry.aliases, ...entry.derivedAliases];
+      if (!entry.linkActive) {
+        subRow.textContent = `未参与画线（${entry.muteReason || '已关闭'}）` + (allWords.length ? ` · 候选词：${allWords.slice(0, 6).join('、')}` : '');
+      } else if (allWords.length) {
+        subRow.textContent = `可点击词：${allWords.slice(0, 8).join('、')}${allWords.length > 8 ? ` 等 ${allWords.length} 个` : ''}`;
+      } else {
+        subRow.textContent = '暂无满足字数门槛的触发词（可在扩展面板添加额外别名）';
+      }
+
+      mainBtn.append(titleRow, subRow);
+
+      const side = document.createElement('div');
+      side.className = 'wblp-dir-side';
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'wblp-toggle-btn';
+      toggleBtn.setAttribute('aria-pressed', entry.linkActive ? 'true' : 'false');
+      toggleBtn.textContent = entry.linkActive ? '画线：开' : '画线：关';
+      toggleBtn.addEventListener('click', ev => {
+        ev.stopPropagation();
+        toggleSingleEntryOverride(entry.id);
+      });
+      side.appendChild(toggleBtn);
+
+      row.append(mainBtn, side);
+      frag.appendChild(row);
+    }
+    listWrap.appendChild(frag);
+  };
+
+  for (const [key, label] of filters) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'wblp-chip';
+    chip.setAttribute('aria-pressed', m.dirFilter === key ? 'true' : 'false');
+    chip.textContent = label;
+    chip.addEventListener('click', () => {
+      m.dirFilter = key;
+      renderDirectoryView();
+    });
+    filterRow.appendChild(chip);
+  }
+
+  searchInput.addEventListener('input', () => {
+    m.dirQuery = searchInput.value;
+    renderListItems();
+  });
+
+  toolbar.append(searchRow, filterRow);
+  m.bodyEl.append(toolbar, listWrap);
+  renderListItems();
+
+  m.footLeftEl.textContent = '点击左侧标题可直接阅读设定；右侧开关会自动按当前角色卡保存。';
+  m.footRightEl.textContent = state.loadedBooks.map(b => b.name).join(' / ');
+  syncModalViewport();
+}
+
+function openDirectoryModal(opener = null) {
+  openModalShell(opener);
+  state.modal.viewMode = 'directory';
+  state.modal.currentEntryId = null;
+  renderDirectoryView();
+}
+
+/* ==================== 酒馆扩展设置面板 UI ==================== */
+
+function mountSettingsPanel() {
+  if (document.getElementById(SETTINGS_PANEL_ID)) {
+    updateSettingsPanelUI();
+    return;
+  }
+  const hostContainer = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+  if (!hostContainer) return;
+
+  const wrapper = document.createElement('div');
+  wrapper.id = SETTINGS_PANEL_ID;
+  wrapper.className = 'wblp-settings-root';
+  wrapper.innerHTML = `
+    <div class="inline-drawer">
+      <div class="inline-drawer-toggle inline-drawer-header">
+        <b>世界书档案弹层</b>
+        <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+      </div>
+      <div class="inline-drawer-content">
+        <div id="wblp-status-summary" class="wblp-status-box">正在等待世界书加载…</div>
+        <div class="wblp-btn-row">
+          <input id="wblp-btn-directory" class="menu_button" type="button" value="查阅档案 / 管理条目开关" />
+          <input id="wblp-btn-reload" class="menu_button" type="button" value="重新扫描世界书" />
+        </div>
+
+        <label class="wblp-check-item" style="margin-bottom:8px;font-weight:600;">
+          <input id="wblp-opt-enabled" type="checkbox" />
+          <span>启用 AI 回复正文关键词点击弹层</span>
+        </label>
+
+        <div class="wblp-group-title">收录条目与关键词来源</div>
+        <div class="wblp-check-grid">
+          <label class="wblp-check-item"><input id="wblp-opt-constant" type="checkbox" /><span>常驻蓝灯条目</span></label>
+          <label class="wblp-check-item"><input id="wblp-opt-selective" type="checkbox" /><span>关键词绿灯条目</span></label>
+          <label class="wblp-check-item"><input id="wblp-opt-disabled" type="checkbox" /><span>包含已停用条目</span></label>
+          <label class="wblp-check-item"><input id="wblp-opt-automute" type="checkbox" /><span>自动静默代码/规则条目</span></label>
+          <label class="wblp-check-item"><input id="wblp-opt-usetitle" type="checkbox" /><span>匹配条目标题</span></label>
+          <label class="wblp-check-item"><input id="wblp-opt-usekeys" type="checkbox" /><span>匹配世界书触发词</span></label>
+          <label class="wblp-check-item"><input id="wblp-opt-slash" type="checkbox" /><span>拆分标题 / 别名</span></label>
+          <label class="wblp-check-item"><input id="wblp-opt-dot" type="checkbox" /><span>提取译名“·”首段简称</span></label>
+        </div>
+
+        <div class="wblp-group-title">读取的世界书绑定范围</div>
+        <div class="wblp-check-grid">
+          <label class="wblp-check-item"><input id="wblp-src-primary" type="checkbox" /><span>角色主世界书</span></label>
+          <label class="wblp-check-item"><input id="wblp-src-additional" type="checkbox" /><span>角色附加世界书</span></label>
+          <label class="wblp-check-item"><input id="wblp-src-chat" type="checkbox" /><span>当前聊天世界书</span></label>
+          <label class="wblp-check-item"><input id="wblp-src-global" type="checkbox" /><span>全局启用世界书</span></label>
+        </div>
+
+        <div class="wblp-group-title">阅读外观与交互</div>
+        <div class="wblp-field-row">
+          <label for="wblp-opt-theme">档案弹窗皮肤</label>
+          <select id="wblp-opt-theme" class="text_pole">
+            <option value="parchment">古籍羊皮纸（奇幻/古风）</option>
+            <option value="obsidian">夜航黑曜（深色护眼/现代）</option>
+            <option value="daylight">晨光素笺（清爽亮色/日常）</option>
+          </select>
+        </div>
+        <div class="wblp-field-row">
+          <label for="wblp-opt-underline">正文标注样式</label>
+          <select id="wblp-opt-underline" class="text_pole">
+            <option value="dotted">虚线下划线（低调推荐）</option>
+            <option value="solid">细实线下划线</option>
+            <option value="pill">柔和底纹胶囊</option>
+          </select>
+        </div>
+        <div class="wblp-field-row">
+          <label for="wblp-opt-fontsize">弹窗正文字号</label>
+          <select id="wblp-opt-fontsize" class="text_pole">
+            <option value="normal">标准字号</option>
+            <option value="large">偏大字号</option>
+          </select>
+        </div>
+        <div class="wblp-field-row">
+          <label for="wblp-opt-minlen">最短匹配字数</label>
+          <input id="wblp-opt-minlen" class="text_pole" type="number" min="1" max="12" step="1" />
+        </div>
+        <div class="wblp-check-grid" style="margin-top:6px;">
+          <label class="wblp-check-item"><input id="wblp-opt-clean" type="checkbox" /><span>自动隐藏模板脚本块</span></label>
+          <label class="wblp-check-item"><input id="wblp-opt-innerlink" type="checkbox" /><span>弹窗内关联词点击互跳</span></label>
+        </div>
+
+        <div class="wblp-group-title">当前角色专属补充（自动按卡保存）</div>
+        <label for="wblp-card-aliases" style="font-size:12.5px;">额外别名绑定（每行一条：<code>条目标题 = 别名1, 别名2</code>）</label>
+        <textarea id="wblp-card-aliases" class="text_pole wblp-textarea" placeholder="例如：茶棘 = 棘茶龙, 荆棘龙娘"></textarea>
+        <div class="wblp-hint">当正文中出现的称呼既不在标题里也不在世界书触发词里时，可在此补充。</div>
+
+        <label for="wblp-card-excludes" style="font-size:12.5px;">当前卡不画线的屏蔽词（逗号或换行分隔）</label>
+        <textarea id="wblp-card-excludes" class="text_pole wblp-textarea" style="min-height:44px;" placeholder="例如：时间, 状态, 学院"></textarea>
+
+        <label for="wblp-global-excludes" style="font-size:12.5px;display:block;margin-top:6px;">全局屏蔽词（对所有卡生效）</label>
+        <textarea id="wblp-global-excludes" class="text_pole wblp-textarea" style="min-height:44px;" placeholder="所有角色卡都不画线的日常高频词"></textarea>
+      </div>
+    </div>
+  `;
+
+  hostContainer.appendChild(wrapper);
+  bindSettingsPanelControls(wrapper);
+  updateSettingsPanelUI();
+}
+
+function bindSettingsPanelControls(root) {
+  const byId = id => root.querySelector(`#${id}`);
+
+  byId('wblp-btn-directory')?.addEventListener('click', () => openDirectoryModal(byId('wblp-btn-directory')));
+  byId('wblp-btn-reload')?.addEventListener('click', () => { void reloadWorldbooks(true); });
+
+  const bindCheck = (id, applyFn, needReloadBooks = false) => {
+    const el = byId(id);
+    if (!el) return;
+    el.addEventListener('change', () => {
+      const settings = getSettings();
+      applyFn(settings, Boolean(el.checked));
+      saveSettings();
+      if (needReloadBooks) void reloadWorldbooks(false);
+      else rebuildDatabaseAndRelink();
+    });
+  };
+
+  bindCheck('wblp-opt-enabled', (s, v) => { s.enabled = v; });
+  bindCheck('wblp-opt-constant', (s, v) => { s.includeConstant = v; });
+  bindCheck('wblp-opt-selective', (s, v) => { s.includeSelective = v; });
+  bindCheck('wblp-opt-disabled', (s, v) => { s.includeDisabled = v; });
+  bindCheck('wblp-opt-automute', (s, v) => { s.autoMuteCodeEntries = v; });
+  bindCheck('wblp-opt-usetitle', (s, v) => { s.useEntryTitle = v; });
+  bindCheck('wblp-opt-usekeys', (s, v) => { s.useEntryKeys = v; });
+  bindCheck('wblp-opt-slash', (s, v) => { s.splitSlashAliases = v; });
+  bindCheck('wblp-opt-dot', (s, v) => { s.deriveDotPrefixAlias = v; });
+  bindCheck('wblp-opt-clean', (s, v) => { s.cleanPromptNoise = v; });
+  bindCheck('wblp-opt-innerlink', (s, v) => { s.enableInnerLinks = v; });
+
+  bindCheck('wblp-src-primary', (s, v) => { s.sources.charPrimary = v; }, true);
+  bindCheck('wblp-src-additional', (s, v) => { s.sources.charAdditional = v; }, true);
+  bindCheck('wblp-src-chat', (s, v) => { s.sources.chatBook = v; }, true);
+  bindCheck('wblp-src-global', (s, v) => { s.sources.globalBooks = v; }, true);
+
+  byId('wblp-opt-theme')?.addEventListener('change', ev => {
+    getSettings().theme = ev.target.value;
+    saveSettings();
+    applyRootAttributes();
+  });
+
+  byId('wblp-opt-underline')?.addEventListener('change', ev => {
+    getSettings().underlineStyle = ev.target.value;
+    saveSettings();
+    applyRootAttributes();
+  });
+
+  byId('wblp-opt-fontsize')?.addEventListener('change', ev => {
+    getSettings().fontSize = ev.target.value;
+    saveSettings();
+    applyRootAttributes();
+  });
+
+  byId('wblp-opt-minlen')?.addEventListener('change', ev => {
+    const val = Math.max(1, Math.min(12, Number(ev.target.value) || 2));
+    ev.target.value = String(val);
+    getSettings().minAliasLength = val;
+    saveSettings();
+    rebuildDatabaseAndRelink();
+  });
+
+  let textDebounce = null;
+  const scheduleTextApply = fn => {
+    if (textDebounce) clearTimeout(textDebounce);
+    textDebounce = setTimeout(() => {
+      textDebounce = null;
+      fn();
+      saveSettings();
+      rebuildDatabaseAndRelink();
+    }, 320);
+  };
+
+  byId('wblp-card-aliases')?.addEventListener('input', ev => {
+    const value = ev.target.value;
+    scheduleTextApply(() => {
+      ensureCardProfileMut(state.currentCardKey).extraAliasesText = value;
+    });
+  });
+
+  byId('wblp-card-excludes')?.addEventListener('input', ev => {
+    const value = ev.target.value;
+    scheduleTextApply(() => {
+      ensureCardProfileMut(state.currentCardKey).excludedWordsText = value;
+    });
+  });
+
+  byId('wblp-global-excludes')?.addEventListener('input', ev => {
+    const value = ev.target.value;
+    scheduleTextApply(() => {
+      getSettings().globalExcludedWords = value;
+    });
+  });
+}
+
+function updateSettingsPanelUI() {
+  const root = document.getElementById(SETTINGS_PANEL_ID);
+  if (!root) return;
+  const settings = getSettings();
+  const profile = getCardProfile(settings, state.currentCardKey);
+  const byId = id => root.querySelector(`#${id}`);
+
+  const summary = byId('wblp-status-summary');
+  if (summary) {
+    const { totalEntries, activeEntries, keywordCount } = state.db.stats;
+    const bookNames = state.loadedBooks.map(b => b.name);
+    if (!bookNames.length) {
+      summary.textContent = `当前会话（${state.currentCardLabel}）：暂未检测到绑定的世界书。`;
+    } else {
+      summary.textContent = `当前会话（${state.currentCardLabel}）：已加载 ${bookNames.length} 本世界书（${bookNames.join('、')}），共收录 ${totalEntries} 条档案，其中 ${activeEntries} 条参与画线（${keywordCount} 个可点击词）。`;
+    }
+  }
+
+  const setChecked = (id, val) => { const el = byId(id); if (el) el.checked = Boolean(val); };
+  const setVal = (id, val) => {
+    const el = byId(id);
+    if (el && document.activeElement !== el) el.value = String(val ?? '');
+  };
+
+  setChecked('wblp-opt-enabled', settings.enabled);
+  setChecked('wblp-opt-constant', settings.includeConstant);
+  setChecked('wblp-opt-selective', settings.includeSelective);
+  setChecked('wblp-opt-disabled', settings.includeDisabled);
+  setChecked('wblp-opt-automute', settings.autoMuteCodeEntries);
+  setChecked('wblp-opt-usetitle', settings.useEntryTitle);
+  setChecked('wblp-opt-usekeys', settings.useEntryKeys);
+  setChecked('wblp-opt-slash', settings.splitSlashAliases);
+  setChecked('wblp-opt-dot', settings.deriveDotPrefixAlias);
+  setChecked('wblp-opt-clean', settings.cleanPromptNoise);
+  setChecked('wblp-opt-innerlink', settings.enableInnerLinks);
+
+  setChecked('wblp-src-primary', settings.sources.charPrimary);
+  setChecked('wblp-src-additional', settings.sources.charAdditional);
+  setChecked('wblp-src-chat', settings.sources.chatBook);
+  setChecked('wblp-src-global', settings.sources.globalBooks);
+
+  setVal('wblp-opt-theme', settings.theme);
+  setVal('wblp-opt-underline', settings.underlineStyle);
+  setVal('wblp-opt-fontsize', settings.fontSize);
+  setVal('wblp-opt-minlen', settings.minAliasLength);
+  setVal('wblp-card-aliases', profile.extraAliasesText);
+  setVal('wblp-card-excludes', profile.excludedWordsText);
+  setVal('wblp-global-excludes', settings.globalExcludedWords);
+}
+
+/* ==================== 事件绑定、焦点管理与精准增量监听 ==================== */
+
+function getFocusableElements() {
+  const dialog = state.modal.dialog;
+  if (!dialog) return [];
+  const nodes = dialog.querySelectorAll('button:not([hidden]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+  return [...nodes].filter(el => el.getClientRects().length > 0);
+}
+
+function trapModalFocus(ev) {
+  const list = getFocusableElements();
+  if (!list.length) {
+    ev.preventDefault();
+    state.modal.dialog?.focus();
+    return;
+  }
+  const first = list[0];
+  const last = list[list.length - 1];
+  const active = document.activeElement;
+  if (ev.shiftKey) {
+    if (active === first || !state.modal.dialog.contains(active)) {
+      ev.preventDefault();
+      last.focus();
+    }
+  } else if (active === last) {
+    ev.preventDefault();
+    first.focus();
+  }
+}
+
+function onDocumentClick(ev) {
+  if (!state.running || state.modal.isOpen) return;
+  const target = ev.target;
+  if (!target || typeof target.closest !== 'function') return;
+  const link = target.closest('#chat [data-wblp-link]');
+  if (!link) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  const alias = link.getAttribute('data-wblp-link') || trimQuotes(link.textContent || '');
+  activateAlias(alias, link, null);
+}
+
+function onDocumentKeydown(ev) {
+  if (!state.running) return;
+  if (state.modal.isOpen) {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeModal();
+      return;
+    }
+    if (ev.key === 'Tab') {
+      trapModalFocus(ev);
+      return;
+    }
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      const target = ev.target;
+      if (target && typeof target.closest === 'function') {
+        const inner = target.closest('[data-wblp-inner]');
+        if (inner) {
+          ev.preventDefault();
+          activateAlias(inner.getAttribute('data-wblp-inner'), state.modal.opener, state.modal.currentEntryId);
+        }
+      }
+    }
+    return;
+  }
+
+  if (ev.key !== 'Enter' && ev.key !== ' ') return;
+  const target = ev.target;
+  if (!target || typeof target.closest !== 'function') return;
+  const link = target.closest('#chat [data-wblp-link]');
+  if (!link) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  const alias = link.getAttribute('data-wblp-link') || trimQuotes(link.textContent || '');
+  activateAlias(alias, link, null);
+}
+
+function addDocListener(type, fn, capture = false) {
+  document.addEventListener(type, fn, capture);
+  state.docListeners.push([type, fn, capture]);
+}
+
+function addSTEvent(eventName, handler) {
+  const ctx = getSTContext();
+  if (!ctx || !ctx.eventSource || !eventName) return;
+  ctx.eventSource.on(eventName, handler);
+  state.stListeners.push([eventName, handler]);
+}
+
+function observeChatContainer() {
+  if (!state.running) return;
+  const root = document.getElementById('chat');
+  if (!root) return;
+  if (state.observer && state.observedRoot === root) return;
+  if (state.observer) state.observer.disconnect();
+
+  state.observedRoot = root;
+  state.observer = new MutationObserver(mutations => {
+    if (!state.running || state.mutatingDom || !getSettings().enabled) return;
+    const dirtyFloors = new Set();
+
+    for (const m of mutations) {
+      const targetNode = m.target;
+      if (!targetNode) continue;
+      const el = targetNode.nodeType === Node.ELEMENT_NODE ? targetNode : targetNode.parentElement;
+      if (!el || typeof el.closest !== 'function') continue;
+      if (el.closest(`#${OVERLAY_ID}`)) continue;
+
+      const mesText = el.closest('.mes_text');
+      if (mesText) {
+        dirtyFloors.add(mesText);
+        continue;
+      }
+
+      if (m.type === 'childList' && m.addedNodes && m.addedNodes.length) {
+        for (const added of m.addedNodes) {
+          if (added.nodeType !== Node.ELEMENT_NODE) continue;
+          if (added.matches && added.matches('.mes_text')) {
+            dirtyFloors.add(added);
+          } else if (added.querySelectorAll) {
+            added.querySelectorAll('.mes_text').forEach(mt => dirtyFloors.add(mt));
+          }
+        }
+      }
+    }
+
+    if (!dirtyFloors.size) return;
+    // 若仅变动了 1~2 层（如新消息到达或某层被编辑），立即精准扫描该层；若批量载入很多层，走分帧队列
+    const immediate = dirtyFloors.size <= 2 && !isHostStreaming();
+    for (const mt of dirtyFloors) {
+      enqueueMesText(mt, immediate);
+    }
+  });
+
+  state.observer.observe(root, { childList: true, subtree: true, characterData: true });
+}
+
+function bindHostEvents() {
+  addDocListener('click', onDocumentClick, true);
+  addDocListener('keydown', onDocumentKeydown, true);
+
+  const ctx = getSTContext();
+  const ev = (ctx && (ctx.eventTypes || ctx.event_types)) || {};
+
+  const onFloorEvent = messageId => {
+    observeChatContainer();
+    if (typeof messageId === 'number' || (typeof messageId === 'string' && /^\d+$/.test(messageId))) {
+      const target = document.querySelector(`#chat .mes[mesid="${messageId}"] .mes_text`);
+      if (target) {
+        enqueueMesText(target, !isHostStreaming());
+        return;
+      }
+    }
+    scanAllChatFloors();
+  };
+
+  addSTEvent(ev.APP_READY || 'app_ready', () => {
+    mountSettingsPanel();
+    observeChatContainer();
+    void reloadWorldbooks(false);
+  });
+
+  addSTEvent(ev.CHAT_CHANGED || 'chat_id_changed', () => {
+    state.streaming = false;
+    closeModal();
+    observeChatContainer();
+    void reloadWorldbooks(false);
+  });
+
+  addSTEvent(ev.CHARACTER_EDITED || 'character_edited', () => { void reloadWorldbooks(true); });
+  addSTEvent(ev.WORLDINFO_UPDATED || 'worldinfo_updated', () => { void reloadWorldbooks(true); });
+  addSTEvent(ev.WORLDINFO_SETTINGS_UPDATED || 'worldinfo_settings_updated', () => { void reloadWorldbooks(false); });
+
+  addSTEvent(ev.GENERATION_STARTED || 'generation_started', () => { state.streaming = true; });
+  const onGenEnd = () => {
+    state.streaming = false;
+    scanAllChatFloors();
+  };
+  addSTEvent(ev.GENERATION_ENDED || 'generation_ended', onGenEnd);
+  addSTEvent(ev.GENERATION_STOPPED || 'generation_stopped', onGenEnd);
+
+  addSTEvent(ev.CHARACTER_MESSAGE_RENDERED || 'character_message_rendered', onFloorEvent);
+  addSTEvent(ev.MESSAGE_UPDATED || 'message_updated', onFloorEvent);
+  addSTEvent(ev.MESSAGE_EDITED || 'message_edited', onFloorEvent);
+  addSTEvent(ev.MESSAGE_SWIPED || 'message_swiped', onFloorEvent);
+  addSTEvent(ev.MORE_MESSAGES_LOADED || 'more_messages_loaded', () => scanAllChatFloors());
+}
+
+/* ==================== 扩展生命周期钩子与公开接口 ==================== */
+
+function startRuntime() {
+  if (state.running) return;
+  state.running = true;
+  getSettings();
+  applyRootAttributes();
+  mountSettingsPanel();
+  ensureModal();
+  bindHostEvents();
+  observeChatContainer();
+  void reloadWorldbooks(false);
+
+  // 兼容页面初次渲染延迟挂载 DOM 的情况
+  const t = setTimeout(() => {
+    state.timers.delete(t);
+    if (!state.running) return;
+    mountSettingsPanel();
+    observeChatContainer();
+    if (!state.rawEntries.length) void reloadWorldbooks(false);
+    else scanAllChatFloors();
+  }, 900);
+  state.timers.add(t);
+}
+
+function stopRuntime(removeSettingsPanel = true) {
+  if (!state.running) return;
+  state.running = false;
+  state.streaming = false;
+  state.reloadSeq++;
+
+  cancelIdleQueue();
+  for (const t of state.timers) clearTimeout(t);
+  state.timers.clear();
+
+  if (state.observer) {
+    state.observer.disconnect();
+    state.observer = null;
+    state.observedRoot = null;
+  }
+
+  for (const [type, fn, capture] of state.docListeners) {
+    document.removeEventListener(type, fn, capture);
+  }
+  state.docListeners.length = 0;
+
+  const ctx = getSTContext();
+  if (ctx && ctx.eventSource && typeof ctx.eventSource.removeListener === 'function') {
+    for (const [eventName, handler] of state.stListeners) {
+      try { ctx.eventSource.removeListener(eventName, handler); } catch {}
+    }
+  }
+  state.stListeners.length = 0;
+
+  closeModal();
+  unwrapAllLinks();
+  state.processedTexts = new WeakSet();
+
+  if (state.modal.overlay) {
+    state.modal.overlay.remove();
+    state.modal.overlay = null;
+  }
+
+  if (removeSettingsPanel) {
+    document.getElementById(SETTINGS_PANEL_ID)?.remove();
+  }
+}
+
+const publicApi = {
+  id: EXTENSION_ID,
+  version: EXTENSION_VERSION,
+  reload: () => reloadWorldbooks(true),
+  refresh: () => rebuildDatabaseAndRelink(),
+  openDirectory: () => openDirectoryModal(null),
+  openEntry: entryId => showEntryById(entryId, null, false),
+  getStats: () => ({ ...state.db.stats, books: state.loadedBooks.slice() }),
+  destroy: () => stopRuntime(true),
+};
+
+function onInstall() {
+  getSettings();
+  saveSettings();
+}
+
+function onActivate() {
+  state.activated = true;
+  globalThis[GLOBAL_API_NAME] = publicApi;
+  startRuntime();
+}
+
+function onEnable() {
+  globalThis[GLOBAL_API_NAME] = publicApi;
+  startRuntime();
+}
+
+function onDisable() {
+  stopRuntime(true);
+  if (globalThis[GLOBAL_API_NAME] === publicApi) {
+    delete globalThis[GLOBAL_API_NAME];
+  }
+}
+
+async function onClean() {
+  state.bookCache.clear();
+  const ctx = getSTContext();
+  if (ctx && ctx.extensionSettings && ctx.extensionSettings[EXTENSION_ID]) {
+    ctx.extensionSettings[EXTENSION_ID] = mergeSettings(DEFAULT_SETTINGS);
+    saveSettings();
+  }
+  rebuildDatabaseAndRelink();
+}
+
+// 兼容未实现 manifest.hooks.activate 的旧版 SillyTavern（v1.14 ~ v1.16）：DOM 就绪后若尚未激活则自动幂等启动一次
+if (typeof document !== 'undefined') {
+  const fallbackBoot = () => {
+    if (!state.activated && !state.running && globalThis.SillyTavern) {
+      onActivate();
+    }
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(fallbackBoot, 120), { once: true });
+  } else {
+    setTimeout(fallbackBoot, 120);
+  }
+}
+
+
+      onActivate();
+    })();
+  </script>
+
+  <script>
+    document.getElementById('btn-sim-stream')?.addEventListener('click', () => {
+      const ctx = window.SillyTavern.getContext();
+      const chat = document.getElementById('chat');
+      const stopIndicator = document.getElementById('mes_stop');
+      const newId = ctx.chat.length;
+      ctx.chat.push({ is_user: false, mes: '' });
+
+      const mes = document.createElement('div');
+      mes.className = 'mes streaming';
+      mes.setAttribute('mesid', String(newId));
+      mes.setAttribute('is_user', 'false');
+      mes.innerHTML = '<div class="mes-author">叙事者 · 流式新楼层</div><div class="mes_text"><p></p></div>';
+      chat.appendChild(mes);
+      const p = mes.querySelector('p');
+
+      stopIndicator.hidden = false;
+      ctx.eventSource.emit('generation_started');
+
+      const chunks = [
+        '灰雾缓缓散开，',
+        '愚者先生望向廷根市的方向，',
+        '又翻开了记录着白银城与茶棘的档案册。',
+        '（流式打字期间不插手 DOM，生成结束瞬间统一补齐可点击下划线！）'
+      ];
+      let idx = 0;
+      const timer = setInterval(() => {
+        if (idx < chunks.length) {
+          p.textContent += chunks[idx++];
+        } else {
+          clearInterval(timer);
+          mes.classList.remove('streaming');
+          stopIndicator.hidden = true;
+          ctx.eventSource.emit('generation_ended');
+        }
+      }, 360);
+    });
+
+    document.getElementById('btn-sim-1000')?.addEventListener('click', async () => {
+      const entries = { ...window.__SANDBOX_BOOKS__['诡秘与星港联合设定集'].entries };
+      for (let i = 1; i <= 1000; i++) {
+        entries['bench_' + i] = {
+          uid: 10000 + i,
+          comment: '【压测分卷·第' + i + '号超长设定标题用于测试前缀字典树零切片开销表现】星港特遣档案员' + i + '号',
+          key: ['特遣员' + i + '号', '第' + i + '观测站'],
+          constant: i % 3 === 0,
+          disable: false,
+          content: '这是第 ' + i + ' 条压测世界书设定。关联地点：廷根市、白银城。'
+        };
+      }
+      window.__SANDBOX_BOOKS__['诡秘与星港联合设定集'].entries = entries;
+
+      const t0 = performance.now();
+      await window.WorldbookLorePopup.reload();
+      const elapsed = (performance.now() - t0).toFixed(2);
+      const stats = window.WorldbookLorePopup.getStats();
+      document.getElementById('bench-output').textContent =
+        '｜实测完成：已载入 ' + stats.totalEntries + ' 条世界书（' + stats.keywordCount + ' 个触发词），建树+全页扫描总耗时 ' + elapsed + ' ms';
+    });
+  </script>
+</body>
+</html>

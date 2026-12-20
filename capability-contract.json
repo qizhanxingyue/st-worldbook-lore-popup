@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "minimum": {
+    "sillytavern": "1.18.0",
+    "tavernHelper": null
+  },
+  "requirements": [
+    {
+      "id": "host-context",
+      "owner": "sillytavern",
+      "symbol": "SillyTavern.getContext",
+      "required": true,
+      "fallback": null
+    },
+    {
+      "id": "helper-worldbook",
+      "owner": "tavern-helper",
+      "symbol": "TavernHelper.getWorldbook",
+      "required": false,
+      "fallback": "未安装酒馆助手时，自动改用 SillyTavern 原生 /api/worldinfo/get 接口与角色卡内置 character_book 读取世界书条目。"
+    }
+  ]
+}

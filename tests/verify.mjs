@@ -1,0 +1,209 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
+
+import {
+  normalizeRawEntry,
+  buildLoreDatabase,
+  prepareEntryContent,
+  parseEntryTitle,
+} from '../engine.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+const origDir = 'd:\\桌面\\gemini\\可用工具\\04_悬浮终端与快捷交互\\世界书关键词弹层';
+
+console.log('=== 1. 原版文件只读零改动核验 ===');
+{
+  const origJs = path.join(origDir, 'lore-popup.js');
+  const origJson = path.join(origDir, 'lore-popup.json');
+  assert.ok(fs.existsSync(origJs), '原版 lore-popup.js 应保持存在');
+  assert.ok(fs.existsSync(origJson), '原版 lore-popup.json 应保持存在');
+  assert.equal(fs.statSync(origJs).size, 70203, '原版 lore-popup.js 字节数未发生任何改动');
+  assert.equal(fs.statSync(origJson).size, 538, '原版 lore-popup.json 字节数未发生任何改动');
+  console.log('PASS: 原版目录文件完好无改动。');
+}
+
+console.log('\n=== 2. 条目标题解析、三种世界书结构兼容与智能防呆测试 ===');
+{
+  assert.deepEqual(parseEntryTitle('CL-01｜茶棘'), {
+    fullName: 'CL-01｜茶棘',
+    category: 'CL-01',
+    display: '茶棘',
+  });
+  assert.deepEqual(parseEntryTitle('[核心人物] 克莱恩·莫雷蒂 / 愚者'), {
+    fullName: '[核心人物] 克莱恩·莫雷蒂 / 愚者',
+    category: '核心人物',
+    display: '克莱恩·莫雷蒂 / 愚者',
+  });
+
+  // 1) 原生 ST /api/worldinfo/get 结构（含蓝灯常驻）
+  const stNative = normalizeRawEntry({
+    uid: 1,
+    comment: '[核心人物] 克莱恩·莫雷蒂 / 愚者',
+    key: ['世界先生', '/^klein$/i', '你'],
+    constant: true,
+    disable: false,
+    content: '<% const a = 1; %>\n<appearance>黑发褐瞳</appearance>\n你好，{{user}}。',
+  }, '主世界书', 0);
+
+  // 2) Tavern Helper WorldbookEntry 结构（绿灯触发）
+  const thEntry = normalizeRawEntry({
+    uid: 2,
+    name: 'CL-01｜茶棘',
+    enabled: true,
+    strategy: { type: 'selective', keys: ['棘茶龙'] },
+    content: '苍翠林苑的龙娘。',
+  }, '主世界书', 1);
+
+  // 3) V2 character_book 结构（长词重叠测试）
+  const cbEntry = normalizeRawEntry({
+    id: 3,
+    comment: '禁忌黑龙',
+    keys: ['黑龙'],
+    enabled: true,
+    constant: false,
+    content: '港外黑曜禁域的古龙。',
+  }, '内置书', 2);
+
+  // 4) 纯 JSON 变量初始化条目（应被收录进列表，但默认自动静默不画线）
+  const initVarEntry = normalizeRawEntry({
+    uid: 99,
+    comment: '[InitVar] 初始化变量',
+    key: ['时间', '状态'],
+    constant: true,
+    disable: false,
+    content: '{"时间":"清晨","状态":"正常"}',
+  }, '主世界书', 3);
+
+  // 5) 英文边界测试条目
+  const enEntry = normalizeRawEntry({
+    uid: 100,
+    comment: 'AI',
+    key: ['AI'],
+    constant: false,
+    disable: false,
+    content: '人工智能系统。',
+  }, '主世界书', 4);
+
+  const db = buildLoreDatabase([stNative, thEntry, cbEntry, initVarEntry, enEntry], {
+    minAliasLength: 2,
+  }, 'char::test');
+
+  assert.equal(db.stats.totalEntries, 5, '所有启用条目（含蓝灯、绿灯与 InitVar）均应完整收录进档案库');
+  assert.equal(db.stats.activeEntries, 4, '4 条可读设定应默认开启画线');
+  assert.equal(db.stats.mutedEntries, 1, '[InitVar] 纯代码条目应自动防呆静默');
+
+  assert.ok(db.aliasIndex.has('克莱恩'), '应自动衍生译名“·”首段简称“克莱恩”');
+  assert.ok(db.aliasIndex.has('愚者'), '应自动拆分“/”别名“愚者”');
+  assert.ok(db.aliasIndex.has('世界先生'), '应自动提取世界书触发词 Keys');
+  assert.ok(!db.aliasIndex.has('/^klein$/i'), '正则表达式触发词不应误作正文关键词');
+  assert.ok(!db.aliasIndex.has('你'), '低于最小长度的单字词应自动过滤');
+  assert.ok(!db.aliasIndex.has('时间'), '已自动静默的 InitVar 条目触发词不应污染正文画线');
+
+  // 测试手动强制开启被静默的条目
+  const dbForced = buildLoreDatabase([initVarEntry], {
+    cardProfiles: {
+      'char::test': {
+        entryOverrides: { [initVarEntry.id]: 'on' },
+      },
+    },
+  }, 'char::test');
+  assert.equal(dbForced.stats.activeEntries, 1, '用户在档案目录手动开启后应立即恢复画线');
+
+  // 测试字典树最长词优先与英文单词边界
+  const sample = '禁忌黑龙与黑龙掠过天际，MAIN系统里的AI正在回应克莱恩与棘茶龙，时间悄然流逝。';
+  const hits = db.trie.scan(sample).map(h => h.alias);
+  assert.deepEqual(hits, ['禁忌黑龙', '黑龙', 'AI', '克莱恩', '棘茶龙'], '应满足最长词优先、MAIN 内不误切 AI、静默词不误画线');
+
+  // 测试 EJS/XML 噪声清洗与宏替换
+  const cleaned = prepareEntryContent(stNative.content, {
+    userName: '旅行者',
+    charName: '愚者',
+    cleanPromptNoise: true,
+  });
+  assert.ok(!cleaned.text.includes('<%'), '净读模式应剥离 EJS 脚本块');
+  assert.ok(cleaned.text.includes('【外貌特征】') || cleaned.text.includes('**外貌特征**：黑发褐瞳'), 'XML 标签应转为易读中文小节/字段');
+  assert.ok(cleaned.text.includes('你好，旅行者。'), '{{user}} 宏应正确替换');
+  assert.equal(cleaned.hasCleanedDiff, true, '当存在被清洗的脚本/标签时应标记存在原文差异');
+
+  console.log('PASS: 条目归一化、智能防呆、字典树匹配、边界判定与正文清洗全部通过。');
+}
+
+console.log('\n=== 3. 千条世界书（含 50 字超长标题）+ 百层 5 万字聊天记录性能压测 ===');
+{
+  const rawList = [];
+  for (let i = 1; i <= 1000; i++) {
+    rawList.push(normalizeRawEntry({
+      uid: i,
+      comment: `【第${i}卷·超长世界书条目标题压力测试用于检验当存在五十个字以上的标题时匹配算法是否退化】星港档案角色${i}号`,
+      key: [`角色别名${i}号`, `专属据点${i}区`],
+      constant: i % 2 === 0,
+      disable: false,
+      content: `这是第 ${i} 号角色的详细世界书档案设定内容。`,
+    }, '千条压测世界书', i));
+  }
+
+  const tBuild0 = performance.now();
+  const db = buildLoreDatabase(rawList, {}, 'char::bench');
+  const buildMs = performance.now() - tBuild0;
+
+  // 构造 100 层消息，约 50,000 字，穿插命中关键词
+  const floors = [];
+  for (let f = 0; f < 100; f++) {
+    floors.push(
+      `第${f + 1}层叙事：夜色渐深，远处传来了汽笛与海浪拍击石岸的回响。` +
+      `星港档案角色${(f * 7) % 1000 + 1}号穿过了长长的走廊，在专属据点${(f * 13) % 1000 + 1}区门口停下脚步，` +
+      `与早已等候在此的角色别名${(f * 19) % 1000 + 1}号交换了刚刚截获的密信。` +
+      '周围的灯火在夜风中微微摇曳，石板路上映出修长的影子，一切都显得平静而暗流涌动。'.repeat(8)
+    );
+  }
+  const totalChars = floors.reduce((sum, s) => sum + s.length, 0);
+
+  // 新版 AliasTrie 扫描耗时
+  const tTrie0 = performance.now();
+  let trieHitCount = 0;
+  for (const text of floors) {
+    trieHitCount += db.trie.scan(text).length;
+  }
+  const trieScanMs = performance.now() - tTrie0;
+
+  // 对比：原版 O(N * maxAliasLen) 字符串 slice 查找算法在同样词库（含 50 字长标题）下的耗时
+  const legacyMap = db.aliasIndex;
+  let maxLen = 0;
+  for (const k of legacyMap.keys()) {
+    if (k.length > maxLen) maxLen = k.length;
+  }
+  const tLegacy0 = performance.now();
+  let legacyHitCount = 0;
+  for (const text of floors) {
+    let i = 0;
+    while (i < text.length) {
+      const max = Math.min(maxLen, text.length - i);
+      let hitEnd = -1;
+      for (let len = max; len >= 2; len--) {
+        if (legacyMap.has(text.slice(i, i + len))) {
+          hitEnd = i + len;
+          break;
+        }
+      }
+      if (hitEnd !== -1) {
+        legacyHitCount++;
+        i = hitEnd;
+      } else {
+        i++;
+      }
+    }
+  }
+  const legacyScanMs = performance.now() - tLegacy0;
+
+  assert.equal(trieHitCount, legacyHitCount, '新版字典树与原版逐长度切片扫描的命中结果数量应完全一致');
+  console.log(`词库规模: ${db.stats.totalEntries} 条世界书 / ${db.stats.keywordCount} 个关键词（最长词 ${maxLen} 字）`);
+  console.log(`测试正文: 100 层聊天记录，共 ${totalChars} 字，命中 ${trieHitCount} 处关键词`);
+  console.log(`字典树构建耗时: ${buildMs.toFixed(2)} ms`);
+  console.log(`新版 AliasTrie 全量扫描耗时: ${trieScanMs.toFixed(2)} ms`);
+  console.log(`原版 slice 循环全量扫描耗时: ${legacyScanMs.toFixed(2)} ms（提速约 ${(legacyScanMs / Math.max(0.1, trieScanMs)).toFixed(1)} 倍）`);
+  assert.ok(trieScanMs < 80, '5 万字 + 3000 词扫描应在几十毫秒内完成');
+}

@@ -1,0 +1,13 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+
+# Dependencies & Logs
+node_modules/
+*.log
+
+# Local handoff note (kept locally, not pushed to public extension repo)
+NEXT.md
