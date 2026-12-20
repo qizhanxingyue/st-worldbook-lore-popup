@@ -9,7 +9,13 @@
  */
 
 export const EXTENSION_ID = 'st-worldbook-lore-popup';
-export const EXTENSION_VERSION = '1.1.1';
+export const EXTENSION_VERSION = '1.2.0';
+
+export const MASCOT_NAMES = Object.freeze([
+  '星卷法师', '银盾骑士', '森语精灵', '赤狐巫女', '观星学者', '幻彩药师',
+  '暗夜龙姬', '霜晶龙姬', '绯冕龙姬', '暖杏猫娘', '圣辉龙姬', '黑角龙娘',
+]);
+export const MASCOT_COUNT = MASCOT_NAMES.length;
 
 export const DEFAULT_SETTINGS = Object.freeze({
   enabled: true,
@@ -27,6 +33,13 @@ export const DEFAULT_SETTINGS = Object.freeze({
   fontSize: 'normal',        // 'normal' | 'large'
   cleanPromptNoise: true,
   enableInnerLinks: true,
+  mascotId: 1,
+  mascotRandom: false,
+  orbEnabled: true,
+  orbSize: 'medium',
+  orbX: 1,
+  orbY: 0.7,
+  orbTucked: false,
   sources: {
     charPrimary: true,
     charAdditional: true,
@@ -126,13 +139,25 @@ export function mergeSettings(raw) {
   const sources = (src.sources && typeof src.sources === 'object' && !Array.isArray(src.sources))
     ? src.sources
     : {};
-  const cardProfiles = (src.cardProfiles && typeof src.cardProfiles === 'object' && !Array.isArray(src.cardProfiles))
+  const cardProfiles = (src.cardProfiles && typeof src.cardProfiles === 'object' &&
+    src.cardProfiles !== DEFAULT_SETTINGS.cardProfiles && !Array.isArray(src.cardProfiles))
     ? src.cardProfiles
     : {};
+  const flag = key => typeof src[key] === 'boolean' ? src[key] : DEFAULT_SETTINGS[key];
+  const coordinate = key => Number.isFinite(src[key])
+    ? Math.max(0, Math.min(1, src[key])) : DEFAULT_SETTINGS[key];
 
   return {
     ...DEFAULT_SETTINGS,
     ...src,
+    mascotId: Number.isInteger(src.mascotId) && src.mascotId >= 1 && src.mascotId <= MASCOT_COUNT
+      ? src.mascotId : DEFAULT_SETTINGS.mascotId,
+    mascotRandom: flag('mascotRandom'),
+    orbEnabled: flag('orbEnabled'),
+    orbSize: ['small', 'medium', 'large'].includes(src.orbSize) ? src.orbSize : DEFAULT_SETTINGS.orbSize,
+    orbX: coordinate('orbX'),
+    orbY: coordinate('orbY'),
+    orbTucked: flag('orbTucked'),
     minAliasLength: Math.max(1, Math.min(20, Number(src.minAliasLength) || DEFAULT_SETTINGS.minAliasLength)),
     sources: {
       ...DEFAULT_SETTINGS.sources,
@@ -928,9 +953,10 @@ export function prepareEntryContent(rawContent, options = {}) {
   cleaned = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 
   return {
-    text: cleaned || rawTrimmed,
+    // 纯脚本/注释清洗为空时，只能由“查看原文”主动恢复。
+    text: cleaned,
     rawText: rawTrimmed,
-    hasCleanedDiff: Boolean(cleaned && cleaned !== rawTrimmed),
+    hasCleanedDiff: cleaned !== rawTrimmed,
   };
 }
 

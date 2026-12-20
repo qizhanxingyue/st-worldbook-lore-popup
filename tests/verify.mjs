@@ -3,8 +3,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { Script } from 'node:vm';
 
 import {
+  EXTENSION_ID,
+  EXTENSION_VERSION,
+  MASCOT_COUNT,
+  MASCOT_NAMES,
+  DEFAULT_SETTINGS,
+  mergeSettings,
   normalizeRawEntry,
   buildLoreDatabase,
   prepareEntryContent,
@@ -16,17 +23,81 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
-const origDir = 'd:\\桌面\\gemini\\可用工具\\04_悬浮终端与快捷交互\\世界书关键词弹层';
+const source = relative => fs.readFileSync(path.join(rootDir, relative), 'utf8');
 
-console.log('=== 1. 原版文件只读零改动核验 ===');
+console.log('=== 1. 扩展清单、挂件素材、离线预览与旧设置迁移 ===');
 {
+  const manifest = JSON.parse(source('manifest.json'));
+  assert.equal(manifest.version, EXTENSION_VERSION);
+  assert.equal(EXTENSION_ID, 'st-worldbook-lore-popup');
+  assert.deepEqual(manifest.hooks, {
+    install: 'onInstall', activate: 'onActivate', enable: 'onEnable', disable: 'onDisable', clean: 'onClean',
+  });
+  const script = source(manifest.js);
+  for (const name of Object.values(manifest.hooks)) {
+    assert.match(script, new RegExp('export\\s+(?:async\\s+)?function\\s+' + name + '\\s*\\('));
+  }
+  const css = source(manifest.css);
+  assert.match(css, /#wblp-overlay/);
+  assert.match(css, /#wblp-orb-root/);
+
+  const preview = source('preview.html');
+  const scripts = [...preview.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+  assert.ok(scripts.length > 0);
+  for (const [, code] of scripts) new Script(code, { filename: 'preview.html' });
+  assert.equal(MASCOT_COUNT, 12);
+  assert.equal(MASCOT_NAMES.length, 12);
+  const files = new Set();
+  for (let n = 1; n <= MASCOT_COUNT; n++) {
+    const asset = fs.readFileSync(path.join(rootDir, 'assets', 'mascots', 'mascot-' + n + '.webp'));
+    assert.equal(asset.toString('ascii', 0, 4), 'RIFF');
+    assert.equal(asset.toString('ascii', 8, 12), 'WEBP');
+    assert.equal(asset.readUInt32LE(4) + 8, asset.length);
+    const encoded = asset.toString('base64');
+    assert.ok(preview.includes('data:image/webp;base64,' + encoded), '预览页缺少形象 ' + n + '，请先运行 node tests/build-preview.mjs');
+    files.add(encoded);
+  }
+  assert.equal(files.size, MASCOT_COUNT, '应提供十二张不同形象');
+
+  const oldProfile = {
+    entryOverrides: { '主书::4': 'off', '聊天书::0': 'on' },
+    extraAliasesText: '茶棘 = 棘茶龙',
+    excludedWordsText: '时间,状态',
+  };
+  const legacy = { sources: { charPrimary: false }, cardProfiles: { hero: oldProfile }, custom: 42 };
+  const migrated = mergeSettings(legacy);
+  assert.deepEqual(migrated.cardProfiles, legacy.cardProfiles);
+  assert.equal(migrated.sources.charPrimary, false);
+  assert.equal(migrated.sources.chatBook, true);
+  assert.equal(migrated.custom, 42);
+  const orbDefaults = { mascotId: 1, mascotRandom: false, orbEnabled: true, orbSize: 'medium', orbX: 1, orbY: 0.7, orbTucked: false };
+  for (const [key, value] of Object.entries(orbDefaults)) {
+    assert.equal(migrated[key], value);
+    assert.equal(mergeSettings({ [key]: null })[key], value);
+  }
+  const saved = { mascotId: 12, mascotRandom: true, orbEnabled: false, orbSize: 'small', orbX: 0, orbY: 0, orbTucked: true };
+  for (const [key, value] of Object.entries(saved)) assert.equal(mergeSettings(saved)[key], value);
+  for (const mascotId of [0, 13, 1.5, '12', NaN]) assert.equal(mergeSettings({ mascotId }).mascotId, 1);
+  const clamped = mergeSettings({ orbSize: 'invalid', orbX: -8, orbY: 2, orbTucked: 'false' });
+  assert.equal(clamped.orbSize, 'medium');
+  assert.equal(clamped.orbX, 0);
+  assert.equal(clamped.orbY, 1);
+  assert.equal(clamped.orbTucked, false);
+  assert.equal(mergeSettings({ orbY: Infinity }).orbY, 0.7);
+  assert.notEqual(mergeSettings(DEFAULT_SETTINGS).cardProfiles, DEFAULT_SETTINGS.cardProfiles);
+  console.log('PASS: 清单、离线脚本语法、十二款 WebP、配置兼容与边界校验通过。');
+}
+
+// 原版单卡脚本未随仓库分发。持有原件时可通过环境变量另外核对两个文件。
+if (process.env.WBLP_ORIGINAL_DIR) {
+  const origDir = process.env.WBLP_ORIGINAL_DIR;
   const origJs = path.join(origDir, 'lore-popup.js');
   const origJson = path.join(origDir, 'lore-popup.json');
   assert.ok(fs.existsSync(origJs), '原版 lore-popup.js 应保持存在');
   assert.ok(fs.existsSync(origJson), '原版 lore-popup.json 应保持存在');
   assert.equal(fs.statSync(origJs).size, 70203, '原版 lore-popup.js 字节数未发生任何改动');
   assert.equal(fs.statSync(origJson).size, 538, '原版 lore-popup.json 字节数未发生任何改动');
-  console.log('PASS: 原版目录文件完好无改动。');
+  console.log('PASS: 原版单卡脚本文件大小核验通过。');
 }
 
 console.log('\n=== 2. 条目标题解析、三种世界书结构兼容与智能防呆测试 ===');
@@ -131,6 +202,12 @@ console.log('\n=== 2. 条目标题解析、三种世界书结构兼容与智能�
   assert.ok(cleaned.text.includes('【外貌特征】') || cleaned.text.includes('**外貌特征**：黑发褐瞳'), 'XML 标签应转为易读中文小节/字段');
   assert.ok(cleaned.text.includes('你好，旅行者。'), '{{user}} 宏应正确替换');
   assert.equal(cleaned.hasCleanedDiff, true, '当存在被清洗的脚本/标签时应标记存在原文差异');
+  const rawOnly = '<% const marker = 1; %><!-- 只含脚本和注释 -->';
+  const hidden = prepareEntryContent(rawOnly);
+  assert.equal(hidden.text, '', '净读模式不应在清洗后自动回显原始脚本');
+  assert.equal(hidden.hasCleanedDiff, true, '纯脚本条目应保留手动查看原文入口');
+  assert.equal(hidden.rawText, rawOnly);
+  assert.equal(prepareEntryContent(rawOnly, { cleanPromptNoise: false }).text, rawOnly);
 
   console.log('PASS: 条目归一化、智能防呆、字典树匹配、边界判定与正文清洗全部通过。');
 }
@@ -160,7 +237,7 @@ console.log('\n=== 3. 千条世界书（含 50 字超长标题）+ 百层 5 万�
       `第${f + 1}层叙事：夜色渐深，远处传来了汽笛与海浪拍击石岸的回响。` +
       `星港档案角色${(f * 7) % 1000 + 1}号穿过了长长的走廊，在专属据点${(f * 13) % 1000 + 1}区门口停下脚步，` +
       `与早已等候在此的角色别名${(f * 19) % 1000 + 1}号交换了刚刚截获的密信。` +
-      '周围的灯火在夜风中微微摇曳，石板路上映出修长的影子，一切都显得平静而暗流涌动。'.repeat(8)
+      '周围的灯火在夜风中微微摇曳，石板路上映出修长的影子，一切都显得平静而暗流涌动。'.repeat(11)
     );
   }
   const totalChars = floors.reduce((sum, s) => sum + s.length, 0);
@@ -202,6 +279,9 @@ console.log('\n=== 3. 千条世界书（含 50 字超长标题）+ 百层 5 万�
   }
   const legacyScanMs = performance.now() - tLegacy0;
 
+  assert.equal(db.stats.totalEntries, 1000);
+  assert.ok(totalChars >= 50_000);
+  assert.ok(trieHitCount >= 200);
   assert.equal(trieHitCount, legacyHitCount, '新版字典树与原版逐长度切片扫描的命中结果数量应完全一致');
   console.log(`词库规模: ${db.stats.totalEntries} 条世界书 / ${db.stats.keywordCount} 个关键词（最长词 ${maxLen} 字）`);
   console.log(`测试正文: 100 层聊天记录，共 ${totalChars} 字，命中 ${trieHitCount} 处关键词`);

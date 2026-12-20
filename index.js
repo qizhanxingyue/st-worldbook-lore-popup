@@ -8,9 +8,12 @@
  * - 内置“档案目录与条目开关管理”及古籍羊皮纸 / 夜航黑曜 / 晨光素笺三套阅读皮肤。
  */
 
+import { createOrb, mascotURL } from './orb.js';
 import {
+  classifyLoreEntry,
   EXTENSION_ID,
   EXTENSION_VERSION,
+  MASCOT_NAMES,
   DEFAULT_SETTINGS,
   mergeSettings,
   getCardProfile,
@@ -41,6 +44,9 @@ const IDLE_BUDGET_MS = 8;
 
 const state = {
   activated: false,
+  orb: null,
+  abort: null,
+  editTimer: null,
   running: false,
   streaming: false,
   mutatingDom: false,
@@ -84,8 +90,9 @@ const state = {
     kickerEl: null,
     backBtn: null,
     rawToggleBtn: null,
-    wvBtn: null,
-    dirBtn: null,
+    tab: 'directory',
+    tabs: null,
+    dirLimit: 80,
     closeBtn: null,
     titleEl: null,
     subtitleEl: null,
@@ -96,10 +103,10 @@ const state = {
     isOpen: false,
     prevOverflow: '',
     vpCleanup: null,
-    viewMode: 'entry',     // 'entry' | 'chooser' | 'directory' | 'worldview'
+    viewMode: 'entry',     // 'entry' | 'chooser' | 'directory' | 'worldview' | 'settings'
     currentEntryId: null,
     showingRaw: false,
-    historyStack: [],      // (entryId | '::directory' | '::worldview')[]
+    historyStack: [],      // 页面、选中条目、滚动位置与焦点
     dirFilter: 'all',      // 'all' | 'active' | 'muted' | 'constant' | 'selective'
     dirQuery: '',
     wvMode: 'brief',       // 'brief' | 'detailed'
@@ -322,18 +329,20 @@ async function fetchWorldbookRawEntries(bookName, useCache = true) {
     return state.bookCache.get(bookName);
   }
 
+  const epoch = state.reloadSeq;
   const helper = getHelper();
   if (helper && typeof helper.getWorldbook === 'function') {
     try {
       const res = await helper.getWorldbook(bookName);
       const arr = Array.isArray(res) ? res : (res && Array.isArray(res.entries) ? res.entries : null);
       if (arr) {
-        state.bookCache.set(bookName, arr);
+        if (epoch === state.reloadSeq) state.bookCache.set(bookName, arr);
         return arr;
       }
     } catch {}
   }
 
+  if (epoch !== state.reloadSeq || !state.running) return [];
   const ctx = getSTContext();
   const headers = {
     ...(ctx && typeof ctx.getRequestHeaders === 'function' ? ctx.getRequestHeaders() : {}),
@@ -342,6 +351,7 @@ async function fetchWorldbookRawEntries(bookName, useCache = true) {
 
   try {
     const resp = await fetch('/api/worldinfo/get', {
+      signal: state.abort?.signal,
       method: 'POST',
       headers,
       body: JSON.stringify({ name: bookName }),
@@ -352,7 +362,7 @@ async function fetchWorldbookRawEntries(bookName, useCache = true) {
       if (Array.isArray(data)) arr = data;
       else if (data && Array.isArray(data.entries)) arr = data.entries;
       else if (data && data.entries && typeof data.entries === 'object') arr = Object.values(data.entries);
-      state.bookCache.set(bookName, arr);
+      if (epoch === state.reloadSeq) state.bookCache.set(bookName, arr);
       return arr;
     }
   } catch {}
@@ -427,8 +437,10 @@ function rebuildDatabaseAndRelink() {
   updateSettingsPanelUI();
   relinkAllMessages();
   if (state.modal.isOpen) {
+    const y = state.modal.bodyEl.scrollTop;
     if (state.modal.viewMode === 'directory') renderDirectoryView();
     else if (state.modal.viewMode === 'worldview') renderWorldviewView();
+    state.modal.bodyEl.scrollTop = y;
   }
 }
 
@@ -463,7 +475,7 @@ function shouldProcessMesText(mesText, ctx) {
 
 function wrapTextNode(textNode, trie) {
   const text = textNode.nodeValue || '';
-  if (text.length < 2) return;
+  if (!text.length) return;
   const matches = trie.scan(text);
   if (!matches.length) return;
 
@@ -671,51 +683,78 @@ function relinkAllMessages() {
 }
 
 /* ==================== 档案阅读器与目录管理模态框 ==================== */
+/* 视图共享同一个模态框、焦点管理及历史栈。 */
 
-function isTouchDevice() {
-  try {
-    return Boolean(globalThis.matchMedia && globalThis.matchMedia('(pointer: coarse)').matches);
-  } catch {
-    return false;
-  }
+const glyphs = {
+  book: 'M12 6Q7 2 2 4v14q5-2 10 2 5-4 10-2V4q-5-2-10 2v14M5 8l4 1M5 12l4 1m6-4 4-1m-4 5 4-1',
+  compass: 'M22 12a10 10 0 11-20 0 10 10 0 0120 0M17 7l-3 7-7 3 3-7zM11 11l2 2',
+  settings: 'M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9M10 6a2 2 0 11-4 0 2 2 0 014 0M18 12a2 2 0 11-4 0 2 2 0 014 0M12 18a2 2 0 11-4 0 2 2 0 014 0',
+  close: 'M5 5l14 14M5 19L19 5',
+  search: 'M17 10a7 7 0 11-14 0 7 7 0 0114 0m-2 5 6 6',
+  back: 'M21 12H3m7-7-7 7 7 7',
+  next: 'M9 5l7 7-7 7',
+  reset: 'M3 5v6h6M4 10a8.5 8.5 0 117 11',
+  copy: 'M9 8h11v13H9zM6 16H4V3h11v2',
+  update: 'M12 2v13l-5-5m5 5 5-5M3 15v5h18v-5',
+  check: 'M4 13l5 5 11-12',
+  star: 'M12 2l2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z',
+  quill: 'M2 22l14-14M6 18l1-9 7-6 7-1-1 7-4 4-4 1 2 1-3 3z',
+  world: 'M22 12a10 10 0 11-20 0 10 10 0 0120 0M12 2q-9 10 0 20 9-10 0-20M2 12h20M4 6q8 4 16 0M4 18q8-4 16 0',
+  character: 'M16 8a4 4 0 11-8 0 4 4 0 018 0M4 20q0-6 8-6t8 6zM12 14v6',
+  geography: 'M1 19l7-12 3 5 4-8 8 15zM8 18l3-6M5 12l3 1 2-1m2-2 3 1 3-1',
+  faction: 'M12 2l8 3v6q0 6-8 11-8-5-8-11V5zM8 8l4 2 4-2m-4 2v6',
+  species_item: 'M3 9l5-6h8l5 6-9 12zM3 9h18M8 3l2 6 2 12 2-12 2-6',
+  other: 'M5 3h14v18l-7-4-7 4zM9 8h6m-6 4h3',
+  moon: 'M21 14A10 10 0 0110 3a9.5 9.5 0 1011 11zm-4-12v6m-3-3h6',
+  sun: 'M17 12a5 5 0 11-10 0 5 5 0 0110 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1',
+};
+function ui(tag, cls, ...children) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  el.append(...children);
+  return el;
 }
-
+const block = (cls, ...children) => ui('div', cls, ...children);
+const labelText = (cls, text) => ui('span', cls, text);
+function glyph(name) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'wblp-icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', glyphs[name] || glyphs.book);
+  svg.append(path);
+  return svg;
+}
+function action(cls, title, handler, symbol) {
+  const btn = ui('button', cls);
+  btn.type = 'button';
+  if (symbol) btn.append(glyph(symbol));
+  if (title) btn.append(title);
+  btn.addEventListener('click', handler);
+  return btn;
+}
+function later(fn, delay) {
+  const timer = setTimeout(() => {
+    state.timers.delete(timer);
+    if (state.running) fn();
+  }, delay);
+  state.timers.add(timer);
+  return timer;
+}
 function syncModalViewport() {
-  const overlay = state.modal.overlay;
-  const dialog = state.modal.dialog;
-  if (!overlay || !dialog) return;
-  try {
-    const vv = globalThis.visualViewport;
-    const vpTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
-    const vpLeft = vv ? Math.max(0, Math.round(vv.offsetLeft)) : 0;
-    const vpW = (vv && vv.width) ? Math.round(vv.width) : (globalThis.innerWidth || document.documentElement.clientWidth || 360);
-    const vpH = (vv && vv.height) ? Math.round(vv.height) : (globalThis.innerHeight || document.documentElement.clientHeight || 640);
-    const isMobile = vpW <= 600;
-
-    let topBarClear = 0;
-    const tb = document.getElementById('top-bar') || document.getElementById('top-settings-holder');
-    if (tb) {
-      const r = tb.getBoundingClientRect();
-      if (r.height > 0 && r.height < 120 && r.top >= -4 && r.top < 40) {
-        topBarClear = Math.round(r.bottom);
-      }
-    }
-
-    const padX = isMobile ? 10 : 16;
-    const padTop = isMobile ? Math.max(20, Math.min(topBarClear + 10, 68)) : 20;
-    const padBottom = isMobile ? 20 : 20;
-
-    overlay.style.top = `${vpTop}px`;
-    overlay.style.left = `${vpLeft}px`;
-    overlay.style.width = `${vpW}px`;
-    overlay.style.height = `${vpH}px`;
-    overlay.style.padding = `${padTop}px ${padX}px ${padBottom}px`;
-
-    const availH = Math.max(240, vpH - padTop - padBottom);
-    const maxH = isMobile ? Math.min(availH, Math.round(vpH * 0.82)) : Math.min(availH, 800);
-    dialog.style.maxHeight = `${maxH}px`;
-    dialog.style.width = `${Math.max(250, Math.min(650, vpW - padX * 2))}px`;
-  } catch {}
+  const { overlay } = state.modal;
+  if (!overlay) return;
+  const vp = globalThis.visualViewport;
+  const height = vp?.height || globalThis.innerHeight;
+  Object.assign(overlay.style, {
+    top: (vp?.offsetTop || 0) + 'px',
+    left: (vp?.offsetLeft || 0) + 'px',
+    width: (vp?.width || globalThis.innerWidth) + 'px',
+    height: height + 'px',
+  });
+  overlay.classList.toggle('wblp-short', height < 485);
 }
 
 function bindModalViewport() {
@@ -736,179 +775,164 @@ function bindModalViewport() {
   };
 }
 
-function ensureModal() {
-  if (state.modal.overlay && state.modal.overlay.isConnected) return;
-  const existing = document.getElementById(OVERLAY_ID);
-  if (existing) existing.remove();
+const pages = [
+  ['directory', '档案目录', 'book'],
+  ['worldview', '世界观总结', 'compass'],
+  ['settings', '设置与形象', 'settings'],
+];
 
-  const settings = getSettings();
-  const overlay = document.createElement('div');
+function openPage(key, opener = null, fromTab = false) {
+  if (!state.running) return;
+  const m = state.modal;
+  if (m.isOpen && m.viewMode === key && fromTab) return;
+  if (m.isOpen && ['entry', 'chooser'].includes(m.viewMode) && fromTab) rememberView();
+  if (m.isOpen && m.viewMode === 'settings') flushTextChanges();
+  openModalShell(opener);
+  m.currentEntryId = null;
+  m.viewMode = key;
+  m.tab = key;
+  m.bodyEl.scrollTop = 0;
+  if (key === 'directory') renderDirectoryView();
+  else if (key === 'worldview') renderWorldviewView();
+  else renderSettings();
+  if (fromTab) focusQuiet(m.tabs.get(key));
+}
+function focusQuiet(node) {
+  try { node?.focus({ preventScroll: true }); } catch {}
+}
+function rememberView() {
+  const m = state.modal;
+  if (!m.isOpen) return;
+  const { viewMode, currentEntryId, showingRaw, tab, chooser } = m;
+  const focusIndex = [...m.bodyEl.querySelectorAll('button,[tabindex="0"]')].indexOf(document.activeElement);
+  m.historyStack.push({ viewMode, currentEntryId, showingRaw, tab, chooser, focusIndex, top: m.bodyEl.scrollTop });
+  if (m.historyStack.length > 60) m.historyStack.shift();
+}
+function restoreView() {
+  const m = state.modal;
+  let prev;
+  do { prev = m.historyStack.pop(); }
+  while (prev?.viewMode === 'entry' && !state.db.entryMap.has(prev.currentEntryId));
+  if (!prev) return openPage('directory');
+  if (m.viewMode === 'settings') flushTextChanges();
+  m.tab = prev.tab;
+  if (prev.viewMode === 'entry') {
+    showEntryById(prev.currentEntryId);
+    if (prev.showingRaw) { m.showingRaw = true; renderCurrentEntryBody(); }
+  } else if (prev.viewMode === 'chooser') {
+    openChooserModal(prev.chooser.alias, prev.chooser.candidateIds);
+  } else openPage(prev.viewMode);
+  m.bodyEl.scrollTop = prev.top;
+  const prevNode = m.bodyEl.querySelectorAll('button,[tabindex="0"]')[prev.focusIndex];
+  focusQuiet(prevNode || m.tabs.get(m.tab));
+}
+function updateHeader() {
+  const m = state.modal;
+  if (!m.overlay) return;
+  m.overlay.dataset.view = m.viewMode;
+  m.backBtn.hidden = !m.historyStack.length;
+  m.rawToggleBtn.hidden = m.viewMode !== 'entry';
+  for (const [key, btn] of m.tabs) {
+    btn.setAttribute('aria-selected', String(m.tab === key));
+    btn.tabIndex = m.tab === key ? 0 : -1;
+  }
+  m.bodyEl.setAttribute('aria-labelledby', m.tabs.get(m.tab).id);
+  const main = m.viewMode === m.tab;
+  if (main) {
+    m.kickerEl.textContent = state.currentCardLabel;
+    m.kickerEl.title = state.currentCardLabel;
+    m.titleEl.textContent = '世界书档案';
+    m.subtitleEl.hidden = true;
+    m.footLeftEl.textContent = '';
+    m.footRightEl.textContent = '';
+  }
+  m.footer.hidden = main;
+}
+
+function ensureModal() {
+  const m = state.modal;
+  if (m.overlay?.isConnected) return;
+  document.getElementById(OVERLAY_ID)?.remove();
+  const overlay = block();
   overlay.id = OVERLAY_ID;
   overlay.hidden = true;
-  overlay.setAttribute('data-theme', settings.theme || 'parchment');
-  overlay.setAttribute('data-fontsize', settings.fontSize || 'normal');
-
-  const dialog = document.createElement('div');
-  dialog.className = 'wblp-dialog';
+  const dialog = block('wblp-dialog');
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('aria-labelledby', 'wblp-dialog-title');
-  dialog.setAttribute('tabindex', '-1');
-
-  const head = document.createElement('header');
-  head.className = 'wblp-head';
-
-  const headTop = document.createElement('div');
-  headTop.className = 'wblp-head-top';
-
-  const kicker = document.createElement('div');
-  kicker.className = 'wblp-kicker';
-
-  const actions = document.createElement('div');
-  actions.className = 'wblp-head-actions';
-
-  const backBtn = document.createElement('button');
-  backBtn.type = 'button';
-  backBtn.className = 'wblp-action-btn';
-  backBtn.textContent = '← 返回';
-  backBtn.hidden = true;
-  backBtn.addEventListener('click', () => {
-    const prevTarget = state.modal.historyStack.pop();
-    if (!prevTarget) return;
-    if (prevTarget === '::worldview') {
-      openWorldviewModal(state.modal.opener);
-    } else if (prevTarget === '::directory') {
-      openDirectoryModal(state.modal.opener);
-    } else if (state.db.entryMap.has(prevTarget)) {
-      showEntryById(prevTarget, state.modal.opener, false);
-    }
+  dialog.tabIndex = -1;
+  const backBtn = action('wblp-action-btn wblp-back', '返回', restoreView, 'back');
+  const rawToggleBtn = action('wblp-action-btn', '', () => {
+    m.showingRaw = !m.showingRaw;
+    renderCurrentEntryBody();
   });
-
-  const rawToggleBtn = document.createElement('button');
-  rawToggleBtn.type = 'button';
-  rawToggleBtn.className = 'wblp-action-btn';
-  rawToggleBtn.textContent = '查看原文';
-  rawToggleBtn.hidden = true;
-  rawToggleBtn.addEventListener('click', () => {
-    state.modal.showingRaw = !state.modal.showingRaw;
-    if (state.modal.currentEntryId) {
-      renderCurrentEntryBody();
-    }
-  });
-
-  const wvBtn = document.createElement('button');
-  wvBtn.type = 'button';
-  wvBtn.className = 'wblp-action-btn';
-  wvBtn.textContent = '世界观';
-  wvBtn.addEventListener('click', () => {
-    if (state.modal.viewMode === 'entry' && state.modal.currentEntryId) {
-      state.modal.historyStack.push(state.modal.currentEntryId);
-    }
-    openWorldviewModal(state.modal.opener);
-  });
-
-  const dirBtn = document.createElement('button');
-  dirBtn.type = 'button';
-  dirBtn.className = 'wblp-action-btn';
-  dirBtn.textContent = '目录';
-  dirBtn.addEventListener('click', () => {
-    if (state.modal.viewMode === 'entry' && state.modal.currentEntryId) {
-      state.modal.historyStack.push(state.modal.currentEntryId);
-    }
-    openDirectoryModal(state.modal.opener);
-  });
-
-  const closeBtn = document.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.className = 'wblp-close';
+  const closeBtn = action('wblp-close', '', closeModal, 'close');
   closeBtn.setAttribute('aria-label', '关闭弹窗');
-  closeBtn.textContent = '×';
-  closeBtn.addEventListener('click', () => closeModal());
-
-  actions.append(backBtn, rawToggleBtn, wvBtn, dirBtn, closeBtn);
-  headTop.append(kicker, actions);
-
-  const titleEl = document.createElement('h2');
-  titleEl.className = 'wblp-title';
+  const titleEl = ui('h2', 'wblp-title');
   titleEl.id = 'wblp-dialog-title';
-
-  const subtitleEl = document.createElement('div');
-  subtitleEl.className = 'wblp-subtitle';
-  subtitleEl.hidden = true;
-
-  head.append(headTop, titleEl, subtitleEl);
-
-  const body = document.createElement('div');
-  body.className = 'wblp-body';
-  body.setAttribute('tabindex', '0');
-  body.setAttribute('aria-label', '档案内容');
-
-  const foot = document.createElement('footer');
-  foot.className = 'wblp-foot';
-  const footLeft = document.createElement('span');
-  const footRight = document.createElement('span');
-  foot.append(footLeft, footRight);
-
-  dialog.append(head, body, foot);
-  overlay.appendChild(dialog);
-
+  const kickerEl = block('wblp-kicker');
+  const subtitleEl = block('wblp-subtitle');
+  const seal = block('wblp-seal', glyph('book'));
+  const head = block('wblp-head', block('wblp-head-top', seal,
+    block('wblp-caption', titleEl, kickerEl),
+    block('wblp-head-actions', backBtn, rawToggleBtn, closeBtn)), subtitleEl);
+  const tabs = new Map();
+  const strip = block('wblp-tabs');
+  strip.setAttribute('role', 'tablist');
+  strip.setAttribute('aria-label', '世界书档案');
+  for (const [i, [key, title, icon]] of pages.entries()) {
+    const btn = action('wblp-tab', title, () => openPage(key, m.opener, true), icon);
+    btn.setAttribute('role', 'tab');
+    btn.id = 'wblp-tab-' + key;
+    btn.setAttribute('aria-controls', 'wblp-page');
+    btn.addEventListener('keydown', ev => {
+      const idx = { ArrowRight: (i + 1) % 3, ArrowLeft: (i + 2) % 3, Home: 0, End: 2 }[ev.key];
+      if (typeof idx !== 'number') return;
+      ev.preventDefault();
+      openPage(pages[idx][0], m.opener, true);
+    });
+    tabs.set(key, btn);
+    strip.append(btn);
+  }
+  const bodyEl = block('wblp-body');
+  bodyEl.id = 'wblp-page';
+  bodyEl.tabIndex = 0;
+  bodyEl.setAttribute('role', 'tabpanel');
+  const footLeftEl = ui('span');
+  const footRightEl = ui('span');
+  const footer = block('wblp-foot', footLeftEl, footRightEl);
+  dialog.append(head, strip, bodyEl, footer);
+  overlay.append(dialog);
   overlay.addEventListener('click', ev => {
-    if (ev.target === overlay) {
-      closeModal();
+    if (ev.target === overlay) return closeModal();
+    const choice = closestFromTarget(ev.target, '[data-wblp-choose]');
+    if (choice) {
+      rememberView();
+      showEntryById(choice.dataset.wblpChoose);
       return;
     }
-
-    const chooseBtn = closestFromTarget(ev.target, '[data-wblp-choose]');
-    if (chooseBtn) {
-      ev.preventDefault();
-      const entryId = chooseBtn.getAttribute('data-wblp-choose');
-      if (entryId) showEntryById(entryId, state.modal.opener, false);
-      return;
-    }
-
-    const innerLink = closestFromTarget(ev.target, '[data-wblp-inner]');
-    if (innerLink) {
-      ev.preventDefault();
-      const alias = innerLink.getAttribute('data-wblp-inner');
-      if (alias) activateAlias(alias, state.modal.opener, state.modal.currentEntryId);
-    }
+    const inner = closestFromTarget(ev.target, '[data-wblp-inner]');
+    if (inner) activateAlias(inner.dataset.wblpInner, m.opener, m.currentEntryId);
   });
-
-  (document.documentElement || document.body).appendChild(overlay);
-  Object.assign(state.modal, {
-    overlay,
-    dialog,
-    kickerEl: kicker,
-    backBtn,
-    rawToggleBtn,
-    wvBtn,
-    dirBtn,
-    closeBtn,
-    titleEl,
-    subtitleEl,
-    bodyEl: body,
-    footLeftEl: footLeft,
-    footRightEl: footRight,
-  });
+  document.body.append(overlay);
+  Object.assign(m, { overlay, dialog, kickerEl, backBtn, rawToggleBtn, tabs, closeBtn,
+    titleEl, subtitleEl, bodyEl, footer, footLeftEl, footRightEl });
+  applyRootAttributes();
 }
 
 function openModalShell(opener) {
   ensureModal();
-  applyRootAttributes();
   const m = state.modal;
-  if (!m.overlay) return;
-  if (!m.isOpen) {
-    m.opener = opener || null;
-    m.prevOverflow = document.body ? document.body.style.overflow : '';
-    if (document.body) document.body.style.overflow = 'hidden';
-    m.overlay.hidden = false;
-    m.isOpen = true;
-    syncModalViewport();
-    bindModalViewport();
-  } else if (opener) {
-    m.opener = opener;
-    syncModalViewport();
-  }
+  if (m.isOpen) return;
+  m.opener = opener || document.activeElement;
+  m.tab = 'directory';
+  m.prevOverflow = document.body.style.overflow;
+  document.body.style.overflow = 'hidden';
+  m.overlay.hidden = false;
+  m.isOpen = true;
+  syncModalViewport();
+  bindModalViewport();
+  focusQuiet(m.dialog);
 }
 
 function closeModal() {
@@ -916,18 +940,17 @@ function closeModal() {
   if (!m.isOpen) return;
   const opener = m.opener;
   m.isOpen = false;
+  flushTextChanges();
   m.historyStack = [];
+  m.chooser = null;
   m.currentEntryId = null;
-  if (m.vpCleanup) m.vpCleanup();
-  if (m.overlay) m.overlay.hidden = true;
-  if (m.bodyEl) m.bodyEl.textContent = '';
-  if (document.body) document.body.style.overflow = m.prevOverflow || '';
+  m.vpCleanup?.();
+  m.overlay.hidden = true;
+  m.bodyEl.replaceChildren();
+  document.body.style.overflow = m.prevOverflow || '';
   m.opener = null;
-  if (!isTouchDevice() && opener && opener.isConnected && typeof opener.focus === 'function') {
-    try { opener.focus({ preventScroll: true }); } catch {}
-  }
+  if (opener?.isConnected) focusQuiet(opener);
 }
-
 /* ---------- 安全富文本排版 + 弹窗内关联词互跳 ---------- */
 
 function appendInlineWithLinks(parent, text, currentEntryId) {
@@ -975,7 +998,6 @@ function appendInlineWithLinks(parent, text, currentEntryId) {
     const token = m[0];
     if (token.startsWith('**')) {
       const strong = document.createElement('strong');
-      appendPlainWithInnerLinks.call(null, ''); // 保持结构清晰
       strong.textContent = token.slice(2, -2);
       parent.appendChild(strong);
     } else {
@@ -1130,7 +1152,13 @@ function renderCurrentEntryBody() {
     m.rawToggleBtn.hidden = true;
   }
 
-  renderRichLoreText(m.bodyEl, m.showingRaw ? probeClean.rawText : prepared.text, entry.id);
+  if (m.showingRaw) m.bodyEl.replaceChildren(ui('pre', 'wblp-codeblock', probeClean.rawText));
+  else if (!prepared.text && probeClean.hasCleanedDiff) {
+    m.bodyEl.replaceChildren(block('wblp-empty', '净读已隐藏脚本和注释。可切换到原文查看。'));
+  } else renderRichLoreText(m.bodyEl, prepared.text, entry.id);
+  if (m.titleEl.scrollWidth > m.titleEl.clientWidth) {
+    m.bodyEl.prepend(ui('h3', 'wblp-whole-title', entry.title));
+  }
   m.bodyEl.scrollTop = 0;
 }
 
@@ -1150,10 +1178,8 @@ function showEntryById(entryId, opener, pushCurrentToHistory = false) {
   if (!entry) return;
 
   const m = state.modal;
-  if (pushCurrentToHistory && m.isOpen && m.viewMode === 'entry' && m.currentEntryId && m.currentEntryId !== entryId) {
-    m.historyStack.push(m.currentEntryId);
-  }
-
+  if (pushCurrentToHistory) rememberView();
+  if (!state.running) return;
   openModalShell(opener);
   m.viewMode = 'entry';
   m.currentEntryId = entryId;
@@ -1165,9 +1191,7 @@ function showEntryById(entryId, opener, pushCurrentToHistory = false) {
   m.kickerEl.textContent = kickerParts.join(' · ');
   m.kickerEl.title = entry.bookName || '';
 
-  m.backBtn.hidden = m.historyStack.length === 0;
-  m.wvBtn.hidden = false;
-  m.dirBtn.hidden = false;
+  updateHeader();
   m.titleEl.textContent = entry.title;
 
   const otherNames = [...new Set([...entry.parts.slice(1), ...entry.aliases, ...entry.derivedAliases])]
@@ -1181,14 +1205,13 @@ function showEntryById(entryId, opener, pushCurrentToHistory = false) {
     m.subtitleEl.hidden = true;
   }
 
-  m.footLeftEl.textContent = '资料取自当前绑定世界书，纯本地展示，不消耗模型上下文。';
+  m.footLeftEl.textContent = formatBookDisplayName(entry.bookName);
+  m.footLeftEl.title = entry.bookName;
   m.footRightEl.textContent = entry.linkActive ? '正文画线：已开启' : `正文画线：已静默（${entry.muteReason || '未启用'}）`;
 
   renderCurrentEntryBody();
   syncModalViewport();
-  if (!isTouchDevice() && m.closeBtn) {
-    try { m.closeBtn.focus({ preventScroll: true }); } catch {}
-  }
+  focusQuiet(m.bodyEl);
 }
 
 function openChooserModal(alias, candidateIds, opener) {
@@ -1196,10 +1219,8 @@ function openChooserModal(alias, candidateIds, opener) {
   const m = state.modal;
   m.viewMode = 'chooser';
   m.currentEntryId = null;
-  m.backBtn.hidden = m.historyStack.length === 0;
-  m.rawToggleBtn.hidden = true;
-  m.wvBtn.hidden = false;
-  m.dirBtn.hidden = false;
+  m.chooser = { alias, candidateIds };
+  updateHeader();
 
   m.kickerEl.textContent = '同名档案选择';
   m.titleEl.textContent = alias;
@@ -1235,7 +1256,9 @@ function openChooserModal(alias, candidateIds, opener) {
 
   m.bodyEl.appendChild(ul);
   m.bodyEl.scrollTop = 0;
-  m.footLeftEl.textContent = '提示：可在“档案目录”中关闭不需要参与画线的同名条目。';
+  m.footLeftEl.textContent = '可在档案目录中关闭同名条目的画线。';
+  m.footLeftEl.title = '';
+  focusQuiet(m.bodyEl);
   m.footRightEl.textContent = '';
   syncModalViewport();
 }
@@ -1256,9 +1279,9 @@ function activateAlias(alias, opener, fromEntryId = null) {
   }
 
   if (candidates.length === 1) {
-    showEntryById(candidates[0], opener, Boolean(fromEntryId));
+    showEntryById(candidates[0], opener, state.modal.isOpen);
   } else {
-    if (fromEntryId) state.modal.historyStack.push(fromEntryId);
+    if (state.modal.isOpen) rememberView();
     openChooserModal(trimmed, candidates, opener);
   }
 }
@@ -1282,195 +1305,136 @@ function resetCardEntryOverrides() {
   rebuildDatabaseAndRelink();
 }
 
+function makeSearch(value, placeholder, onSearch) {
+  const input = ui('input', 'wblp-dir-search');
+  input.type = 'search';
+  input.placeholder = placeholder;
+  input.setAttribute('aria-label', placeholder);
+  input.value = value;
+  input.addEventListener('input', () => onSearch(input.value));
+  return block('wblp-search', glyph('search'), input);
+}
+
+function makeChip(key, label, total, selected, onSelect) {
+  const chip = action('wblp-chip', label, () => onSelect(key));
+  chip.setAttribute('aria-pressed', String(key === selected));
+  chip.dataset.filter = key;
+  chip.append(labelText('wblp-number', String(total)));
+  return chip;
+}
+
+function directoryCard(entry) {
+  const m = state.modal;
+  const main = action('wblp-dir-main', '', () => {
+    rememberView();
+    showEntryById(entry.id);
+  });
+  const badge = labelText('wblp-lamp ' + (!entry.enabled ? 'is-disabled' :
+    entry.strategyType === 'constant' ? 'is-constant' : 'is-selective'), '');
+  badge.title = !entry.enabled ? '世界书中已停用' : entry.strategyType === 'constant' ? '常驻蓝灯' : '触发绿灯';
+  const titleRow = block('wblp-dir-title-row', badge, labelText('wblp-dir-name', entry.display));
+  const details = block('wblp-sources');
+  if (entry.category) details.append(labelText('wblp-dir-tag', entry.category));
+  if (state.loadedBooks.length > 1) {
+    const book = labelText('wblp-source', formatBookDisplayName(entry.bookName));
+    book.title = entry.bookName;
+    details.append(book);
+  }
+  const words = [...entry.aliases, ...entry.derivedAliases];
+  const caption = entry.linkActive ? (words.slice(0, 6).join('、') || '暂无符合字数的关键词')
+    : (entry.muteReason || '已关闭画线');
+  const sub = block('wblp-dir-sub', caption + (entry.linkActive && words.length > 6 ? ' …' : ''));
+  sub.title = entry.linkActive ? words.join('、') : caption;
+  const kind = classifyLoreEntry(entry);
+  const icon = block('wblp-bestiary', glyph(kind));
+  main.append(icon, block('wblp-dir-info', titleRow, details, sub));
+  const toggleBtn = action('wblp-toggle-btn wblp-line-switch', '', () => {
+    const index = [...m.bodyEl.querySelectorAll('.wblp-line-switch')].indexOf(toggleBtn);
+    const top = m.bodyEl.scrollTop;
+    toggleSingleEntryOverride(entry.id);
+    m.bodyEl.scrollTop = top;
+    const switches = m.bodyEl.querySelectorAll('.wblp-line-switch');
+    focusQuiet(switches[Math.min(index, switches.length - 1)] || m.bodyEl);
+  });
+  toggleBtn.setAttribute('aria-pressed', String(entry.linkActive));
+  toggleBtn.setAttribute('aria-label', entry.display + ' 正文画线');
+  toggleBtn.append(labelText('', '画线' + (entry.linkActive ? '开' : '关')), labelText('wblp-switch', ''));
+  return block('wblp-dir-item' + (entry.linkActive ? '' : ' is-muted'), main, toggleBtn);
+}
+
 function renderDirectoryView() {
   const m = state.modal;
-  if (!m.bodyEl) return;
-
-  const entries = state.db.entries;
-  const stats = state.db.stats;
+  updateHeader();
+  const { entries, stats } = state.db;
   const profile = getCardProfile(getSettings(), state.currentCardKey);
-  const hasManualOverrides = Object.keys(profile.entryOverrides || {}).length > 0;
-
-  m.kickerEl.textContent = `档案目录 · ${state.currentCardLabel}`;
-  m.titleEl.textContent = '世界书条目总览与画线开关';
-  m.subtitleEl.textContent = `共收录 ${stats.totalEntries} 条设定（已开启画线 ${stats.activeEntries} 条，已静默 ${stats.mutedEntries} 条，合计 ${stats.keywordCount} 个可点击词）`;
-  m.subtitleEl.hidden = false;
-  m.backBtn.hidden = m.historyStack.length === 0;
-  m.rawToggleBtn.hidden = true;
-  m.wvBtn.hidden = false;
-  m.dirBtn.hidden = true;
-
-  m.bodyEl.textContent = '';
-
-  const toolbar = document.createElement('div');
-  toolbar.className = 'wblp-dir-toolbar';
-
-  const searchRow = document.createElement('div');
-  searchRow.className = 'wblp-dir-search-row';
-
-  const searchInput = document.createElement('input');
-  searchInput.type = 'search';
-  searchInput.className = 'wblp-dir-search';
-  searchInput.placeholder = '搜索条目标题、触发词、分类或所属世界书…';
-  searchInput.value = m.dirQuery || '';
-
-  searchRow.appendChild(searchInput);
-  if (hasManualOverrides) {
-    const resetBtn = document.createElement('button');
-    resetBtn.type = 'button';
-    resetBtn.className = 'wblp-toggle-btn';
-    resetBtn.textContent = '恢复默认判断';
-    resetBtn.addEventListener('click', () => resetCardEntryOverrides());
-    searchRow.appendChild(resetBtn);
-  }
-
-  const filterRow = document.createElement('div');
-  filterRow.className = 'wblp-dir-filters';
+  const list = block('wblp-choices');
+  const result = labelText('wblp-count', '');
+  result.setAttribute('role', 'status');
+  const reset = action('wblp-text-btn', '恢复默认判断', resetCardEntryOverrides, 'reset');
+  reset.disabled = !Object.keys(profile.entryOverrides).length;
+  const filterRow = block('wblp-dir-filters');
+  const blue = entries.filter(e => e.strategyType === 'constant').length;
   const filters = [
-    ['all', `全部 (${stats.totalEntries})`],
-    ['active', `已画线 (${stats.activeEntries})`],
-    ['muted', `已静默 (${stats.mutedEntries})`],
-    ['constant', `蓝灯常驻 (${entries.filter(e => e.strategyType === 'constant').length})`],
-    ['selective', `绿灯触发 (${entries.filter(e => e.strategyType !== 'constant').length})`],
+    ['all', '全部', stats.totalEntries],
+    ['active', '已画线', stats.activeEntries],
+    ['muted', '已静默', stats.mutedEntries],
+    ['constant', '蓝灯', blue],
+    ['selective', '绿灯', entries.length - blue],
   ];
-
-  const listWrap = document.createElement('div');
-  listWrap.className = 'wblp-choices';
-
-  const renderListItems = () => {
-    listWrap.textContent = '';
-    const q = (m.dirQuery || '').trim().toLowerCase();
+  function renderList() {
+    const q = m.dirQuery.trim().toLowerCase();
     const filtered = entries.filter(e => {
       if (m.dirFilter === 'active' && !e.linkActive) return false;
       if (m.dirFilter === 'muted' && e.linkActive) return false;
       if (m.dirFilter === 'constant' && e.strategyType !== 'constant') return false;
       if (m.dirFilter === 'selective' && e.strategyType === 'constant') return false;
       if (!q) return true;
-      return (
-        e.fullName.toLowerCase().includes(q) ||
-        e.bookName.toLowerCase().includes(q) ||
-        e.category.toLowerCase().includes(q) ||
-        e.aliases.some(a => a.toLowerCase().includes(q)) ||
-        e.derivedAliases.some(a => a.toLowerCase().includes(q))
-      );
+      return [e.fullName, e.bookName, e.category, ...e.keys, ...e.aliases, ...e.derivedAliases, e.content]
+        .some(word => word.toLowerCase().includes(q));
     });
-
+    result.textContent = filtered.length + ' 条档案 · ' + stats.keywordCount + ' 个关联词';
+    list.replaceChildren();
     if (!filtered.length) {
-      const empty = document.createElement('div');
-      empty.className = 'wblp-empty';
-      empty.textContent = entries.length
-        ? '没有符合当前筛选条件的世界书条目。'
-        : '当前角色/会话尚未检测到绑定的世界书条目。';
-      listWrap.appendChild(empty);
+      list.append(block('wblp-empty', entries.length ? '没有匹配的档案，试试其他关键词或分类。' : '暂无档案，请在设置中检查世界书范围。'));
       return;
     }
-
-    const frag = document.createDocumentFragment();
-    for (const entry of filtered) {
-      const row = document.createElement('div');
-      row.className = `wblp-dir-item${entry.linkActive ? '' : ' is-muted'}`;
-
-      const mainBtn = document.createElement('button');
-      mainBtn.type = 'button';
-      mainBtn.className = 'wblp-dir-main';
-      mainBtn.setAttribute('title', '点击查阅该条目正文');
-      mainBtn.addEventListener('click', () => {
-        m.historyStack.push('::directory');
-        showEntryById(entry.id, m.opener, false);
-      });
-
-      const titleRow = document.createElement('div');
-      titleRow.className = 'wblp-dir-title-row';
-
-      const lamp = document.createElement('span');
-      lamp.className = `wblp-lamp ${!entry.enabled ? 'is-disabled' : (entry.strategyType === 'constant' ? 'is-constant' : 'is-selective')}`;
-      lamp.setAttribute('title', !entry.enabled ? '世界书中已停用' : (entry.strategyType === 'constant' ? '蓝灯常驻条目' : '绿灯关键词条目'));
-
-      const nameEl = document.createElement('span');
-      nameEl.className = 'wblp-dir-name';
-      nameEl.textContent = entry.display;
-
-      titleRow.append(lamp, nameEl);
-      if (entry.category) {
-        const catTag = document.createElement('span');
-        catTag.className = 'wblp-dir-tag';
-        catTag.textContent = entry.category;
-        titleRow.appendChild(catTag);
+    // 分批创建目录节点，大型词库无需为首屏一次渲染上千行。
+    let offset = 0;
+    function more() {
+      const frag = document.createDocumentFragment();
+      const limit = Math.min(offset ? offset + 80 : m.dirLimit, filtered.length);
+      m.dirLimit = Math.max(80, limit);
+      while (offset < limit) frag.append(directoryCard(filtered[offset++]));
+      if (offset < filtered.length) {
+        const next = action('wblp-toggle-btn wblp-more', '继续显示（剩余 ' + (filtered.length - offset) + ' 条）', () => {
+          next.remove();
+          more();
+        });
+        frag.append(next);
       }
-      if (state.loadedBooks.length > 1) {
-        const bookTag = document.createElement('span');
-        bookTag.className = 'wblp-dir-tag';
-        bookTag.textContent = formatBookDisplayName(entry.bookName);
-        bookTag.title = entry.bookName || '';
-        titleRow.appendChild(bookTag);
-      }
-
-      const subRow = document.createElement('div');
-      subRow.className = 'wblp-dir-sub';
-      const allWords = [...entry.aliases, ...entry.derivedAliases];
-      if (!entry.linkActive) {
-        subRow.textContent = `未参与画线（${entry.muteReason || '已关闭'}）` + (allWords.length ? ` · 候选词：${allWords.slice(0, 6).join('、')}` : '');
-      } else if (allWords.length) {
-        subRow.textContent = `可点击词：${allWords.slice(0, 8).join('、')}${allWords.length > 8 ? ` 等 ${allWords.length} 个` : ''}`;
-      } else {
-        subRow.textContent = '暂无满足字数门槛的触发词（可在扩展面板添加额外别名）';
-      }
-
-      mainBtn.append(titleRow, subRow);
-
-      const side = document.createElement('div');
-      side.className = 'wblp-dir-side';
-      const toggleBtn = document.createElement('button');
-      toggleBtn.type = 'button';
-      toggleBtn.className = 'wblp-toggle-btn';
-      toggleBtn.setAttribute('aria-pressed', entry.linkActive ? 'true' : 'false');
-      toggleBtn.textContent = entry.linkActive ? '画线：开' : '画线：关';
-      toggleBtn.addEventListener('click', ev => {
-        ev.stopPropagation();
-        toggleSingleEntryOverride(entry.id);
-      });
-      side.appendChild(toggleBtn);
-
-      row.append(mainBtn, side);
-      frag.appendChild(row);
+      list.append(frag);
     }
-    listWrap.appendChild(frag);
-  };
-
-  for (const [key, label] of filters) {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'wblp-chip';
-    chip.setAttribute('aria-pressed', m.dirFilter === key ? 'true' : 'false');
-    chip.textContent = label;
-    chip.addEventListener('click', () => {
-      m.dirFilter = key;
-      renderDirectoryView();
-    });
-    filterRow.appendChild(chip);
+    more();
   }
-
-  searchInput.addEventListener('input', () => {
-    m.dirQuery = searchInput.value;
-    renderListItems();
+  const select = key => {
+    m.dirFilter = key;
+    m.dirLimit = 80;
+    for (const chip of filterRow.children) chip.setAttribute('aria-pressed', String(chip.dataset.filter === key));
+    renderList();
+  };
+  for (const [key, label, total] of filters) filterRow.append(makeChip(key, label, total, m.dirFilter, select));
+  const search = makeSearch(m.dirQuery, '搜索档案、触发词或正文', val => {
+    m.dirLimit = 80;
+    m.dirQuery = val;
+    renderList();
   });
-
-  toolbar.append(searchRow, filterRow);
-  m.bodyEl.append(toolbar, listWrap);
-  renderListItems();
-
-  m.footLeftEl.textContent = '点击左侧标题可直接阅读设定；右侧开关会自动按当前角色卡保存。';
-  m.footRightEl.textContent = state.loadedBooks.map(b => b.name).join(' / ');
-  syncModalViewport();
+  m.bodyEl.replaceChildren(block('wblp-dir-toolbar', search, filterRow), block('wblp-result-row', result, reset), list);
+  renderList();
 }
 
 function openDirectoryModal(opener = null) {
-  openModalShell(opener);
-  state.modal.viewMode = 'directory';
-  state.modal.currentEntryId = null;
-  renderDirectoryView();
+  openPage('directory', opener);
 }
-
 /* ---------- 零 AI 纯本地《世界观总结》（简明版 / 详细版）视图 ---------- */
 
 async function copyTextToClipboard(text) {
@@ -1481,15 +1445,14 @@ async function copyTextToClipboard(text) {
     } catch {}
   }
   try {
-    const ta = document.createElement('textarea');
+    const ta = ui('textarea');
     ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.left = '-9999px';
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    ta.remove();
-    return Boolean(ok);
+    ta.style.cssText = 'position:fixed;left:-9999px';
+    state.modal.overlay.append(ta);
+    try {
+      ta.select();
+      return Boolean(document.execCommand('copy'));
+    } finally { ta.remove(); }
   } catch {
     return false;
   }
@@ -1505,20 +1468,8 @@ function renderWorldviewView() {
     charName: identity.charName,
   });
 
-  m.kickerEl.textContent = `世界观总结 · ${state.currentCardLabel}`;
-  m.titleEl.textContent = m.wvMode === 'detailed' ? '世界观设定汇编（详细版）' : '世界观设定导览（简明版）';
-  m.subtitleEl.textContent = summary.includedCount
-    ? `纯本地零 AI 提炼：共整理 ${summary.includedCount} 条世界观设定，归为 ${summary.categories.length} 类` +
-      (summary.excludedSystemCount ? `（已自动剔除 ${summary.excludedSystemCount} 条代码/规则指令）` : '')
-    : '当前暂无可提炼的世界观设定条目。';
-  m.subtitleEl.hidden = false;
-
-  m.backBtn.hidden = m.historyStack.length === 0;
-  m.rawToggleBtn.hidden = true;
-  m.wvBtn.hidden = true;
-  m.dirBtn.hidden = false;
-
-  m.bodyEl.textContent = '';
+  updateHeader();
+  m.bodyEl.replaceChildren();
 
   // 若选中的分类在新卡中不存在，重置回全部
   if (m.wvCategory !== 'all' && !summary.categories.some(c => c.key === m.wvCategory)) {
@@ -1550,12 +1501,12 @@ function renderWorldviewView() {
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';
   copyBtn.className = 'wblp-toggle-btn';
-  copyBtn.textContent = '复制总结';
+  copyBtn.append(glyph('copy'), '复制 Markdown');
   copyBtn.addEventListener('click', async () => {
     const md = formatWorldviewMarkdown(summary, m.wvMode);
     const ok = await copyTextToClipboard(md);
     copyBtn.textContent = ok ? '已复制 ✓' : '复制失败';
-    setTimeout(() => { copyBtn.textContent = '复制总结'; }, 1600);
+    if (copyBtn.isConnected && state.running) later(() => { copyBtn.replaceChildren(glyph('copy'), '复制 Markdown'); }, 1600);
   });
 
   topRow.append(segGroup, copyBtn);
@@ -1563,22 +1514,23 @@ function renderWorldviewView() {
   const searchInput = document.createElement('input');
   searchInput.type = 'search';
   searchInput.className = 'wblp-dir-search';
-  searchInput.placeholder = '搜索世界观词条、关联词或设定描述…';
+  searchInput.placeholder = '搜索世界观、关联词或设定描述';
+  searchInput.setAttribute('aria-label', searchInput.placeholder);
   searchInput.value = m.wvQuery || '';
 
   const filterRow = document.createElement('div');
   filterRow.className = 'wblp-dir-filters';
 
   const catFilters = [
-    ['all', `全部类别 (${summary.includedCount})`],
-    ...summary.categories.map(c => [c.key, `${c.shortLabel} (${c.items.length})`]),
+    ['all', '全部', summary.includedCount],
+    ...summary.categories.map(c => [c.key, c.shortLabel, c.items.length]),
   ];
-  for (const [catKey, catLabel] of catFilters) {
+  for (const [catKey, catLabel, count] of catFilters) {
     const chip = document.createElement('button');
     chip.type = 'button';
     chip.className = 'wblp-chip';
     chip.setAttribute('aria-pressed', m.wvCategory === catKey ? 'true' : 'false');
-    chip.textContent = catLabel;
+    chip.append(catLabel, labelText('wblp-number', String(count)));
     chip.addEventListener('click', () => {
       m.wvCategory = catKey;
       renderWorldviewView();
@@ -1586,7 +1538,7 @@ function renderWorldviewView() {
     filterRow.appendChild(chip);
   }
 
-  toolbar.append(topRow, searchInput, filterRow);
+  toolbar.append(topRow, block('wblp-search', glyph('search'), searchInput), filterRow);
 
   const contentWrap = document.createElement('div');
 
@@ -1634,7 +1586,7 @@ function renderWorldviewView() {
     const autoCollapseThreshold = totalVisible > 20 ? 14 : Infinity;
 
     for (const group of matchedGroups) {
-      const sec = document.createElement('section');
+      const sec = document.createElement('div');
       sec.className = 'wblp-wv-section';
 
       const head = document.createElement('h3');
@@ -1644,7 +1596,7 @@ function renderWorldviewView() {
       const headCount = document.createElement('span');
       headCount.className = 'wblp-wv-cat-count';
       headCount.textContent = `${group.items.length} 条`;
-      head.append(headTitle, headCount);
+      head.append(glyph(group.key), headTitle, headCount);
       sec.appendChild(head);
 
       const list = document.createElement('div');
@@ -1658,7 +1610,7 @@ function renderWorldviewView() {
           card.className = 'wblp-wv-brief-card';
           card.setAttribute('title', '点击查阅该设定完整原文');
           card.addEventListener('click', () => {
-            m.historyStack.push('::worldview');
+            rememberView();
             showEntryById(item.id, m.opener, false);
           });
 
@@ -1711,8 +1663,11 @@ function renderWorldviewView() {
           const openBtn = document.createElement('button');
           openBtn.type = 'button';
           openBtn.className = 'wblp-wv-open-link';
-          openBtn.textContent = startCollapsed ? '展开详情' : '单页查看';
-
+          openBtn.textContent = '查看原文';
+          openBtn.addEventListener('click', () => {
+            rememberView();
+            showEntryById(item.id);
+          });
           const cardBody = document.createElement('div');
           cardBody.className = 'wblp-wv-detail-body';
           let rendered = false;
@@ -1723,25 +1678,14 @@ function renderWorldviewView() {
           };
           if (!startCollapsed) ensureBodyRendered();
 
-          cardHead.addEventListener('click', ev => {
-            if (closestFromTarget(ev.target, '.wblp-wv-open-link') && !card.classList.contains('is-collapsed')) {
-              ev.stopPropagation();
-              m.historyStack.push('::worldview');
-              showEntryById(item.id, m.opener, false);
-              return;
-            }
-            const willExpand = card.classList.contains('is-collapsed');
-            if (willExpand) {
-              ensureBodyRendered();
-              card.classList.remove('is-collapsed');
-              openBtn.textContent = '单页查看';
-            } else {
-              card.classList.add('is-collapsed');
-              openBtn.textContent = '展开详情';
-            }
+          const fold = action('wblp-fold', '', () => {
+            const collapsed = card.classList.toggle('is-collapsed');
+            if (!collapsed) ensureBodyRendered();
+            fold.setAttribute('aria-expanded', String(!collapsed));
           });
-
-          cardHead.append(titleRow, openBtn);
+          fold.setAttribute('aria-expanded', String(!startCollapsed));
+          fold.append(glyph('next'), titleRow);
+          cardHead.append(fold, openBtn);
           card.append(cardHead, cardBody);
           list.appendChild(card);
         }
@@ -1763,21 +1707,12 @@ function renderWorldviewView() {
   renderSections();
   m.bodyEl.scrollTop = 0;
 
-  m.footLeftEl.textContent = m.wvMode === 'brief'
-    ? '点击任意词条卡片可直接阅读完整原文；零 AI 纯本地提炼，不耗任何 Token。'
-    : '详细版保留结构化要点与关联词互跳；点击卡片标题栏可折叠或展开。';
-  m.footRightEl.textContent = `共 ${summary.includedCount} 条设定`;
   syncModalViewport();
 }
 
 function openWorldviewModal(opener = null, preferredMode = null) {
-  openModalShell(opener);
-  if (preferredMode === 'brief' || preferredMode === 'detailed') {
-    state.modal.wvMode = preferredMode;
-  }
-  state.modal.viewMode = 'worldview';
-  state.modal.currentEntryId = null;
-  renderWorldviewView();
+  if (preferredMode === 'brief' || preferredMode === 'detailed') state.modal.wvMode = preferredMode;
+  openPage('worldview', opener);
 }
 
 /* ==================== 扩展版本检测与面板内一键更新（对接酒馆原生接口） ==================== */
@@ -1791,7 +1726,8 @@ function getAuthHeaders() {
 }
 
 async function discoverSelfExtension() {
-  if (state.updater.discovered) return state.updater;
+  const signal = state.abort?.signal;
+  if (!signal || signal.aborted || state.updater.discovered) return state.updater;
   const headers = getAuthHeaders();
 
   // 先尝试从页面已挂载的 <link> / <script> URL 中嗅探真实文件夹名
@@ -1809,7 +1745,7 @@ async function discoverSelfExtension() {
   } catch {}
 
   try {
-    const resp = await fetch('/api/extensions/discover', { method: 'GET', headers });
+    const resp = await fetch('/api/extensions/discover', { method: 'GET', headers, signal });
     if (resp.ok) {
       const list = await resp.json();
       if (Array.isArray(list)) {
@@ -1823,8 +1759,9 @@ async function discoverSelfExtension() {
         if (!hit) {
           const thirdParties = list.filter(item => item && typeof item.name === 'string' && item.name.startsWith('third-party/'));
           for (const item of thirdParties) {
+            if (signal.aborted) return;
             try {
-              const mResp = await fetch(`/scripts/extensions/${item.name}/manifest.json`);
+              const mResp = await fetch(`/scripts/extensions/${item.name}/manifest.json`, { signal });
               if (mResp.ok) {
                 const mJson = await mResp.json();
                 if (mJson && mJson.homePage === REPO_HOMEPAGE) {
@@ -1835,7 +1772,7 @@ async function discoverSelfExtension() {
             } catch {}
           }
         }
-        if (hit && typeof hit.name === 'string') {
+        if (!signal.aborted && hit && typeof hit.name === 'string') {
           state.updater.folderName = hit.name.replace(/^third-party\//, '');
           state.updater.isGlobal = hit.type === 'global';
           state.updater.discovered = true;
@@ -1845,13 +1782,17 @@ async function discoverSelfExtension() {
     }
   } catch {}
 
-  if (domHintFolder) state.updater.folderName = domHintFolder;
+  if (domHintFolder && !signal.aborted) state.updater.folderName = domHintFolder;
   return state.updater;
 }
 
 async function fetchRemoteManifestVersion(branch = 'main') {
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 3800) : null;
+  const signal = state.abort?.signal;
+  if (!signal || signal.aborted) return '';
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal.addEventListener('abort', abort, { once: true });
+  const timer = later(abort, 3800);
   try {
     const url = `${RAW_MANIFEST_BASE}/${encodeURIComponent(branch || 'main')}/manifest.json?t=${Date.now()}`;
     const resp = await fetch(url, controller ? { signal: controller.signal, cache: 'no-store' } : { cache: 'no-store' });
@@ -1860,24 +1801,28 @@ async function fetchRemoteManifestVersion(branch = 'main') {
       if (data && typeof data.version === 'string') return data.version.trim();
     }
   } catch {} finally {
-    if (timer) clearTimeout(timer);
+    clearTimeout(timer);
+    state.timers.delete(timer);
+    signal.removeEventListener('abort', abort);
   }
   return '';
 }
 
 async function checkExtensionUpdate(manual = false) {
   const u = state.updater;
-  if (u.status === 'checking' || u.status === 'updating') return u;
+  if (!state.running || ['checking', 'updating', 'updated-need-reload'].includes(u.status)) return u;
 
   u.status = 'checking';
   u.message = '正在检查 GitHub 更新…';
   updateUpdaterUI();
 
   await discoverSelfExtension();
+  if (!state.running || u !== state.updater) return;
 
   try {
     const resp = await fetch('/api/extensions/version', {
       method: 'POST',
+      signal: state.abort.signal,
       headers: getAuthHeaders(),
       body: JSON.stringify({
         extensionName: u.folderName,
@@ -1900,6 +1845,7 @@ async function checkExtensionUpdate(manual = false) {
     }
 
     const data = await resp.json();
+    if (!state.running || u !== state.updater) return;
     const branch = (data && data.currentBranchName) || 'main';
     const commitHash = String((data && data.currentCommitHash) || '');
     u.branch = branch;
@@ -1914,7 +1860,7 @@ async function checkExtensionUpdate(manual = false) {
         u.message = `发现新版本 v${remoteVer}（当前为手动文件夹安装，请用 GitHub 链接安装或手动覆盖）`;
       } else {
         u.status = 'not-git';
-        u.message = `当前 v${EXTENSION_VERSION}（本地文件夹安装）`;
+        u.message = '手动安装，未检测到 Git 提交';
       }
       updateUpdaterUI();
       return u;
@@ -1924,12 +1870,12 @@ async function checkExtensionUpdate(manual = false) {
       const remoteVer = await fetchRemoteManifestVersion(branch);
       u.remoteVersion = remoteVer;
       u.status = 'update-available';
-      u.message = (remoteVer && remoteVer !== EXTENSION_VERSION)
-        ? `发现新版本 v${remoteVer}（当前 v${EXTENSION_VERSION}），可一键更新`
-        : `GitHub 仓库有新提交可更新（当前 v${EXTENSION_VERSION}）`;
+      u.message = (remoteVer && compareSemver(remoteVer, EXTENSION_VERSION) > 0)
+        ? `发现新版 ${remoteVer}`
+        : '仓库有新提交';
     } else {
       u.status = 'up-to-date';
-      u.message = `当前 v${EXTENSION_VERSION}${u.shortHash ? ` (#${u.shortHash})` : ''} · 已是最新`;
+      u.message = '已是最新版本';
     }
   } catch {
     u.status = manual ? 'error' : 'idle';
@@ -1942,17 +1888,19 @@ async function checkExtensionUpdate(manual = false) {
 
 async function performExtensionUpdate() {
   const u = state.updater;
-  if (u.status === 'updating') return;
+  if (!state.running || u.status !== 'update-available') return;
 
   u.status = 'updating';
   u.message = '正在从 GitHub 拉取最新代码…';
   updateUpdaterUI();
 
   await discoverSelfExtension();
+  if (!state.running || u !== state.updater) return;
 
   try {
     const resp = await fetch('/api/extensions/update', {
       method: 'POST',
+      signal: state.abort.signal,
       headers: getAuthHeaders(),
       body: JSON.stringify({
         extensionName: u.folderName,
@@ -1975,9 +1923,10 @@ async function performExtensionUpdate() {
     }
 
     const data = await resp.json();
+    if (!state.running || u !== state.updater) return;
     if (data && data.shortCommitHash) u.shortHash = data.shortCommitHash;
     u.status = 'updated-need-reload';
-    u.message = `已更新至最新代码${u.shortHash ? ` (#${u.shortHash})` : ''}，刷新网页即可生效！`;
+    u.message = '更新已下载，刷新后生效';
     try {
       if (globalThis.toastr && typeof globalThis.toastr.success === 'function') {
         globalThis.toastr.success('世界书档案弹层已更新完成，请刷新页面生效。');
@@ -1991,61 +1940,65 @@ async function performExtensionUpdate() {
   updateUpdaterUI();
 }
 
-function updateUpdaterUI() {
-  const root = document.getElementById(SETTINGS_PANEL_ID);
-  if (!root) return;
+function needsUpdate() {
   const u = state.updater;
-  const badge = root.querySelector('#wblp-drawer-update-badge');
-  const bar = root.querySelector('#wblp-update-bar');
-  const textEl = root.querySelector('#wblp-update-text');
-  const checkBtn = root.querySelector('#wblp-btn-check-update');
-  const doBtn = root.querySelector('#wblp-btn-do-update');
-  const reloadPageBtn = root.querySelector('#wblp-btn-reload-page');
+  return u.status === 'update-available' ||
+    (u.status === 'not-git' && compareSemver(u.remoteVersion, EXTENSION_VERSION) > 0);
+}
 
+function updateUpdaterUI() {
+  if (!state.running) return;
+  const u = state.updater;
+  const available = needsUpdate();
+  const ready = u.status === 'updated-need-reload';
+  state.orb?.setUpdate(available);
+  const badge = document.getElementById('wblp-drawer-update-badge');
   if (badge) {
-    if (u.status === 'update-available') {
-      badge.hidden = false;
-      badge.className = 'wblp-update-badge';
-      badge.textContent = u.remoteVersion && u.remoteVersion !== EXTENSION_VERSION
-        ? `有新版 v${u.remoteVersion}`
-        : '有新版本';
-    } else if (u.status === 'updated-need-reload') {
-      badge.hidden = false;
-      badge.className = 'wblp-update-badge is-ready';
-      badge.textContent = '待刷新';
-    } else {
-      badge.hidden = true;
-    }
+    badge.hidden = !available && !ready;
+    badge.textContent = ready ? '待刷新' : '有新版本';
   }
-
-  if (bar) {
-    bar.classList.toggle('has-update', u.status === 'update-available');
-    bar.classList.toggle('is-updated', u.status === 'updated-need-reload');
-  }
-
-  if (textEl) {
-    textEl.textContent = u.message || `当前版本 v${EXTENSION_VERSION}`;
-  }
-
-  if (checkBtn) {
-    const showCheck = u.status !== 'updating' && u.status !== 'updated-need-reload';
-    checkBtn.hidden = !showCheck;
-    checkBtn.disabled = u.status === 'checking';
-    checkBtn.value = u.status === 'checking' ? '检查中…' : '检查更新';
-  }
-
-  if (doBtn) {
-    const showUpdate = u.status === 'update-available' || u.status === 'updating';
-    doBtn.hidden = !showUpdate;
-    doBtn.disabled = u.status === 'updating';
-    doBtn.value = u.status === 'updating' ? '正在更新…' : '立即更新';
-  }
-
-  if (reloadPageBtn) {
-    reloadPageBtn.hidden = u.status !== 'updated-need-reload';
+  const nav = state.modal.tabs?.get('settings');
+  nav?.classList.toggle('wblp-notice', available || ready);
+  for (const host of [document.getElementById(SETTINGS_PANEL_ID), state.modal.overlay]) {
+    const bar = host?.querySelector('.wblp-update-bar');
+    if (!bar) continue;
+    const check = bar.querySelector('[data-update="check"]');
+    const pull = bar.querySelector('[data-update="install"]');
+    const reload = bar.querySelector('[data-update="reload"]');
+    const note = bar.querySelector('.wblp-version-note');
+    const version = bar.querySelector('.wblp-version');
+    version.textContent = '版本 ' + EXTENSION_VERSION + (u.shortHash ? ' · ' + u.shortHash : '');
+    note.textContent = u.message || '可从 GitHub 检查更新';
+    bar.classList.toggle('has-update', available || ready);
+    check.hidden = ready || u.status === 'updating' || u.status === 'update-available';
+    check.disabled = u.status === 'checking';
+    check.textContent = check.disabled ? '检查中…' : '检查更新';
+    pull.hidden = !['update-available', 'updating'].includes(u.status);
+    pull.disabled = u.status === 'updating';
+    pull.textContent = pull.disabled ? '正在更新…' : '立即更新';
+    reload.hidden = !ready;
+    reload.textContent = '刷新页面生效';
   }
 }
 
+function versionCard(native = false) {
+  const info = block('wblp-version-info', ui('strong', 'wblp-version'), block('wblp-version-note'));
+  info.setAttribute('aria-live', 'polite');
+  const controls = block('wblp-update-actions');
+  for (const [name, id, handler] of [
+    ['check', 'check-update', () => checkExtensionUpdate(true)],
+    ['install', 'do-update', performExtensionUpdate],
+    ['reload', 'reload-page', () => globalThis.location.reload()],
+  ]) {
+    const btn = action(native ? 'menu_button' : 'wblp-toggle-btn', '', handler);
+    btn.dataset.update = name;
+    if (native) btn.id = 'wblp-btn-' + id;
+    controls.append(btn);
+  }
+  const card = block('wblp-update-bar', info, controls);
+  if (!native) card.prepend(block('wblp-bestiary', glyph('update')));
+  return card;
+}
 function scheduleAutoUpdateCheck() {
   if (state.updater.autoChecked) return;
   state.updater.autoChecked = true;
@@ -2057,278 +2010,228 @@ function scheduleAutoUpdateCheck() {
   state.timers.add(t);
 }
 
-/* ==================== 酒馆扩展设置面板 UI ==================== */
+/* ==================== 阅读与挂件偏好 ==================== */
 
-function mountSettingsPanel() {
-  if (document.getElementById(SETTINGS_PANEL_ID)) {
-    updateSettingsPanelUI();
-    return;
-  }
-  const hostContainer = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
-  if (!hostContainer) return;
-
-  const wrapper = document.createElement('div');
-  wrapper.id = SETTINGS_PANEL_ID;
-  wrapper.className = 'wblp-settings-root';
-  wrapper.innerHTML = `
-    <div class="inline-drawer">
-      <div class="inline-drawer-toggle inline-drawer-header">
-        <span class="wblp-drawer-title-wrap">
-          <b>世界书档案弹层</b>
-          <span class="wblp-ver-tag">v${EXTENSION_VERSION}</span>
-          <span id="wblp-drawer-update-badge" class="wblp-update-badge" hidden>有新版本</span>
-        </span>
-        <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
-      </div>
-      <div class="inline-drawer-content">
-        <div id="wblp-update-bar" class="wblp-update-bar">
-          <span id="wblp-update-text">当前版本 v${EXTENSION_VERSION}</span>
-          <div class="wblp-update-actions">
-            <input id="wblp-btn-do-update" class="menu_button wblp-btn-highlight" type="button" value="立即更新" hidden />
-            <input id="wblp-btn-reload-page" class="menu_button wblp-btn-highlight" type="button" value="刷新页面生效" hidden />
-            <input id="wblp-btn-check-update" class="menu_button" type="button" value="检查更新" />
-          </div>
-        </div>
-        <div id="wblp-status-summary" class="wblp-status-box">正在等待世界书加载…</div>
-        <div class="wblp-btn-row">
-          <input id="wblp-btn-worldview" class="menu_button" type="button" value="世界观总结（简明 / 详细）" />
-          <input id="wblp-btn-directory" class="menu_button" type="button" value="查阅档案 / 条目开关" />
-          <input id="wblp-btn-reload" class="menu_button" type="button" value="重新扫描" />
-        </div>
-
-        <label class="wblp-check-item" style="margin-bottom:8px;font-weight:600;">
-          <input id="wblp-opt-enabled" type="checkbox" />
-          <span>启用 AI 回复正文关键词点击弹层</span>
-        </label>
-
-        <div class="wblp-group-title">收录条目与关键词来源</div>
-        <div class="wblp-check-grid">
-          <label class="wblp-check-item"><input id="wblp-opt-constant" type="checkbox" /><span>常驻蓝灯条目</span></label>
-          <label class="wblp-check-item"><input id="wblp-opt-selective" type="checkbox" /><span>关键词绿灯条目</span></label>
-          <label class="wblp-check-item"><input id="wblp-opt-disabled" type="checkbox" /><span>包含已停用条目</span></label>
-          <label class="wblp-check-item"><input id="wblp-opt-automute" type="checkbox" /><span>自动静默代码/规则条目</span></label>
-          <label class="wblp-check-item"><input id="wblp-opt-usetitle" type="checkbox" /><span>匹配条目标题</span></label>
-          <label class="wblp-check-item"><input id="wblp-opt-usekeys" type="checkbox" /><span>匹配世界书触发词</span></label>
-          <label class="wblp-check-item"><input id="wblp-opt-slash" type="checkbox" /><span>拆分标题 / 别名</span></label>
-          <label class="wblp-check-item"><input id="wblp-opt-dot" type="checkbox" /><span>提取译名“·”首段简称</span></label>
-        </div>
-
-        <div class="wblp-group-title">读取的世界书绑定范围</div>
-        <div class="wblp-check-grid">
-          <label class="wblp-check-item"><input id="wblp-src-primary" type="checkbox" /><span>角色主世界书</span></label>
-          <label class="wblp-check-item"><input id="wblp-src-additional" type="checkbox" /><span>角色附加世界书</span></label>
-          <label class="wblp-check-item"><input id="wblp-src-chat" type="checkbox" /><span>当前聊天世界书</span></label>
-          <label class="wblp-check-item"><input id="wblp-src-global" type="checkbox" /><span>全局启用世界书</span></label>
-        </div>
-
-        <div class="wblp-group-title">阅读外观与交互</div>
-        <div class="wblp-field-row">
-          <label for="wblp-opt-theme">档案弹窗皮肤</label>
-          <select id="wblp-opt-theme" class="text_pole">
-            <option value="parchment">古籍羊皮纸（奇幻/古风）</option>
-            <option value="obsidian">夜航黑曜（深色护眼/现代）</option>
-            <option value="daylight">晨光素笺（清爽亮色/日常）</option>
-          </select>
-        </div>
-        <div class="wblp-field-row">
-          <label for="wblp-opt-underline">正文标注样式</label>
-          <select id="wblp-opt-underline" class="text_pole">
-            <option value="dotted">虚线下划线（低调推荐）</option>
-            <option value="solid">细实线下划线</option>
-            <option value="pill">柔和底纹胶囊</option>
-          </select>
-        </div>
-        <div class="wblp-field-row">
-          <label for="wblp-opt-fontsize">弹窗正文字号</label>
-          <select id="wblp-opt-fontsize" class="text_pole">
-            <option value="normal">标准字号</option>
-            <option value="large">偏大字号</option>
-          </select>
-        </div>
-        <div class="wblp-field-row">
-          <label for="wblp-opt-minlen">最短匹配字数</label>
-          <input id="wblp-opt-minlen" class="text_pole" type="number" min="1" max="12" step="1" />
-        </div>
-        <div class="wblp-check-grid" style="margin-top:6px;">
-          <label class="wblp-check-item"><input id="wblp-opt-clean" type="checkbox" /><span>自动隐藏模板脚本块</span></label>
-          <label class="wblp-check-item"><input id="wblp-opt-innerlink" type="checkbox" /><span>弹窗内关联词点击互跳</span></label>
-        </div>
-
-        <div class="wblp-group-title">当前角色专属补充（自动按卡保存）</div>
-        <label for="wblp-card-aliases" style="font-size:12.5px;">额外别名绑定（每行一条：<code>条目标题 = 别名1, 别名2</code>）</label>
-        <textarea id="wblp-card-aliases" class="text_pole wblp-textarea" placeholder="例如：茶棘 = 棘茶龙, 荆棘龙娘"></textarea>
-        <div class="wblp-hint">当正文中出现的称呼既不在标题里也不在世界书触发词里时，可在此补充。</div>
-
-        <label for="wblp-card-excludes" style="font-size:12.5px;">当前卡不画线的屏蔽词（逗号或换行分隔）</label>
-        <textarea id="wblp-card-excludes" class="text_pole wblp-textarea" style="min-height:44px;" placeholder="例如：时间, 状态, 学院"></textarea>
-
-        <label for="wblp-global-excludes" style="font-size:12.5px;display:block;margin-top:6px;">全局屏蔽词（对所有卡生效）</label>
-        <textarea id="wblp-global-excludes" class="text_pole wblp-textarea" style="min-height:44px;" placeholder="所有角色卡都不画线的日常高频词"></textarea>
-      </div>
-    </div>
-  `;
-
-  hostContainer.appendChild(wrapper);
-  bindSettingsPanelControls(wrapper);
+function setPreference(key, value, effect) {
+  const s = getSettings();
+  if (effect === 'source') s.sources[key] = value;
+  else s[key] = value;
+  if (key === 'mascotId') s.mascotRandom = false;
+  saveSettings();
+  if (effect === 'source') void reloadWorldbooks(false);
+  else if (effect === 'index') rebuildDatabaseAndRelink();
+  else if (effect === 'orb') state.orb?.sync();
+  else applyRootAttributes();
   updateSettingsPanelUI();
 }
 
-function bindSettingsPanelControls(root) {
-  const byId = id => root.querySelector(`#${id}`);
+function flag(key, title, effect, id = key) {
+  const input = ui('input');
+  input.type = 'checkbox';
+  input.id = 'wblp-opt-' + id;
+  input.dataset.flag = key;
+  if (effect === 'source') input.dataset.source = 'true';
+  input.addEventListener('change', () => setPreference(key, input.checked, effect));
+  return ui('label', 'wblp-flag', labelText('', title), input);
+}
 
-  byId('wblp-btn-worldview')?.addEventListener('click', () => openWorldviewModal(byId('wblp-btn-worldview')));
-  byId('wblp-btn-directory')?.addEventListener('click', () => openDirectoryModal(byId('wblp-btn-directory')));
-  byId('wblp-btn-reload')?.addEventListener('click', () => { void reloadWorldbooks(true); });
-  byId('wblp-btn-check-update')?.addEventListener('click', () => { void checkExtensionUpdate(true); });
-  byId('wblp-btn-do-update')?.addEventListener('click', () => { void performExtensionUpdate(); });
-  byId('wblp-btn-reload-page')?.addEventListener('click', () => { globalThis.location?.reload?.(); });
+function segments(key, title, labels, effect = 'view') {
+  const box = block('wblp-seg-group');
+  box.setAttribute('role', 'group');
+  box.setAttribute('aria-label', title);
+  for (const [value, label] of Object.entries(labels)) {
+    const btn = action('wblp-seg-btn', label, () => setPreference(key, value, effect));
+    btn.dataset.pref = key;
+    btn.dataset.value = value;
+    box.append(btn);
+  }
+  return block('wblp-field', labelText('', title), box);
+}
 
-  const bindCheck = (id, applyFn, needReloadBooks = false) => {
-    const el = byId(id);
-    if (!el) return;
-    el.addEventListener('change', () => {
-      const settings = getSettings();
-      applyFn(settings, Boolean(el.checked));
-      saveSettings();
-      if (needReloadBooks) void reloadWorldbooks(false);
-      else rebuildDatabaseAndRelink();
-    });
-  };
+function prefGroup(icon, title, ...parts) {
+  return block('wblp-pref', ui('h3', 'wblp-pref-title', glyph(icon), title), ...parts);
+}
 
-  bindCheck('wblp-opt-enabled', (s, v) => { s.enabled = v; });
-  bindCheck('wblp-opt-constant', (s, v) => { s.includeConstant = v; });
-  bindCheck('wblp-opt-selective', (s, v) => { s.includeSelective = v; });
-  bindCheck('wblp-opt-disabled', (s, v) => { s.includeDisabled = v; });
-  bindCheck('wblp-opt-automute', (s, v) => { s.autoMuteCodeEntries = v; });
-  bindCheck('wblp-opt-usetitle', (s, v) => { s.useEntryTitle = v; });
-  bindCheck('wblp-opt-usekeys', (s, v) => { s.useEntryKeys = v; });
-  bindCheck('wblp-opt-slash', (s, v) => { s.splitSlashAliases = v; });
-  bindCheck('wblp-opt-dot', (s, v) => { s.deriveDotPrefixAlias = v; });
-  bindCheck('wblp-opt-clean', (s, v) => { s.cleanPromptNoise = v; });
-  bindCheck('wblp-opt-innerlink', (s, v) => { s.enableInnerLinks = v; });
-
-  bindCheck('wblp-src-primary', (s, v) => { s.sources.charPrimary = v; }, true);
-  bindCheck('wblp-src-additional', (s, v) => { s.sources.charAdditional = v; }, true);
-  bindCheck('wblp-src-chat', (s, v) => { s.sources.chatBook = v; }, true);
-  bindCheck('wblp-src-global', (s, v) => { s.sources.globalBooks = v; }, true);
-
-  byId('wblp-opt-theme')?.addEventListener('change', ev => {
-    getSettings().theme = ev.target.value;
-    saveSettings();
-    applyRootAttributes();
+function orbGallery() {
+  const gallery = block('wblp-gallery');
+  MASCOT_NAMES.forEach((name, i) => {
+    const btn = action('wblp-mascot', '', () => setPreference('mascotId', i + 1, 'orb'));
+    btn.dataset.mascotId = String(i + 1);
+    btn.title = '选用' + name;
+    const img = ui('img');
+    img.alt = '';
+    img.draggable = false;
+    img.src = mascotURL(i + 1);
+    btn.append(img, labelText('', name), glyph('check'));
+    gallery.append(btn);
   });
+  const reset = action('wblp-text-btn', '重置位置', () => state.orb?.reset(), 'reset');
+  const tip = block('wblp-orb-hint', labelText('', '贴边长按半秒可收起或展开。'), reset);
+  return prefGroup('star', '悬浮窗形象', gallery,
+    block('wblp-check-grid', flag('orbEnabled', '显示悬浮窗', 'orb', 'orb'), flag('mascotRandom', '每次随机形象', 'orb')),
+    segments('orbSize', '挂件尺寸', { small: '小巧', medium: '标准', large: '偏大' }, 'orb'), tip);
+}
 
-  byId('wblp-opt-underline')?.addEventListener('change', ev => {
-    getSettings().underlineStyle = ev.target.value;
+function readerChoices() {
+  const themes = block('wblp-themes');
+  for (const [key, title, icon] of [
+    ['parchment', '古籍羊皮纸', 'quill'], ['obsidian', '夜航黑曜', 'moon'], ['daylight', '晨光素笺', 'sun'],
+  ]) {
+    const sample = action('wblp-skin', '', () => setPreference('theme', key, 'view'));
+    sample.dataset.skin = key;
+    sample.append(block('wblp-page-sample', glyph(icon)), labelText('', title), glyph('check'));
+    themes.append(sample);
+  }
+  return prefGroup('quill', '阅读外观', themes,
+    segments('underlineStyle', '正文标注', { dotted: '虚线', solid: '细实线', pill: '胶囊' }),
+    segments('fontSize', '正文字号', { normal: '标准', large: '偏大' }),
+    block('wblp-check-grid', flag('cleanPromptNoise', '净读隐藏脚本块', 'view'),
+      flag('enableInnerLinks', '弹窗内关联词互跳', 'view')));
+}
+
+function flushTextChanges() {
+  if (state.editTimer == null) return;
+  clearTimeout(state.editTimer);
+  state.timers.delete(state.editTimer);
+  state.editTimer = null;
+  if (state.running) rebuildDatabaseAndRelink();
+}
+
+function textSetting(id, key, title, hint, global = false) {
+  const ta = ui('textarea', 'wblp-textarea');
+  const card = state.currentCardKey;
+  ta.id = 'wblp-' + id;
+  ta.rows = 2;
+  ta.placeholder = hint;
+  const settings = getSettings();
+  ta.value = global ? settings[key] : getCardProfile(settings, card)[key];
+  ta.addEventListener('input', () => {
+    // 输入即按原卡保存，仅延后重建索引，切换编辑框/角色不会丢失上一项。
+    const target = global ? getSettings() : ensureCardProfileMut(card);
+    target[key] = ta.value;
     saveSettings();
-    applyRootAttributes();
-  });
-
-  byId('wblp-opt-fontsize')?.addEventListener('change', ev => {
-    getSettings().fontSize = ev.target.value;
-    saveSettings();
-    applyRootAttributes();
-  });
-
-  byId('wblp-opt-minlen')?.addEventListener('change', ev => {
-    const val = Math.max(1, Math.min(12, Number(ev.target.value) || 2));
-    ev.target.value = String(val);
-    getSettings().minAliasLength = val;
-    saveSettings();
-    rebuildDatabaseAndRelink();
-  });
-
-  let textDebounce = null;
-  const scheduleTextApply = fn => {
-    if (textDebounce) clearTimeout(textDebounce);
-    textDebounce = setTimeout(() => {
-      textDebounce = null;
-      fn();
-      saveSettings();
-      rebuildDatabaseAndRelink();
+    clearTimeout(state.editTimer);
+    state.timers.delete(state.editTimer);
+    state.editTimer = later(() => {
+      state.editTimer = null;
+      if (state.currentCardKey === card || global) rebuildDatabaseAndRelink();
     }, 320);
-  };
-
-  byId('wblp-card-aliases')?.addEventListener('input', ev => {
-    const value = ev.target.value;
-    scheduleTextApply(() => {
-      ensureCardProfileMut(state.currentCardKey).extraAliasesText = value;
-    });
   });
+  return ui('label', 'wblp-long-field', labelText('', title), ta);
+}
 
-  byId('wblp-card-excludes')?.addEventListener('input', ev => {
-    const value = ev.target.value;
-    scheduleTextApply(() => {
-      ensureCardProfileMut(state.currentCardKey).excludedWordsText = value;
-    });
+function renderSettings() {
+  const m = state.modal;
+  updateHeader();
+  const min = ui('input');
+  min.type = 'number';
+  min.min = '1';
+  min.max = '20';
+  min.step = '1';
+  min.value = String(getSettings().minAliasLength);
+  min.id = 'wblp-opt-minlen';
+  min.addEventListener('change', () => {
+    const value = Math.max(1, Math.min(20, Math.round(Number(min.value)) || 2));
+    min.value = String(value);
+    setPreference('minAliasLength', value, 'index');
   });
+  const rescan = action('wblp-toggle-btn', '重新扫描', async () => {
+    rescan.disabled = true;
+    rescan.textContent = '扫描中…';
+    try {
+      await reloadWorldbooks(true);
+      rescan.textContent = '已扫描';
+    } catch {
+      rescan.textContent = '扫描失败';
+    } finally {
+      if (rescan.isConnected && state.running) {
+        rescan.disabled = false;
+        later(() => { rescan.textContent = '重新扫描'; }, 1500);
+      }
+    }
+  });
+  const scope = prefGroup('compass', '词源与范围',
+    flag('enabled', '在回复中标注关键词', 'index', 'enabled'),
+    block('wblp-check-grid', ...[
+      ['includeConstant','常驻蓝灯'], ['includeSelective','触发绿灯'],
+      ['includeDisabled','收录停用条目'], ['autoMuteCodeEntries','自动静默系统规则'],
+      ['useEntryTitle','匹配标题'], ['useEntryKeys','匹配触发词'],
+      ['splitSlashAliases','按斜杠拆分别名'], ['deriveDotPrefixAlias','取译名中点前的简称'],
+    ].map(([k, name]) => flag(k, name, 'index'))),
+    ui('label', 'wblp-field', '最短匹配字数', min),
+    ui('h4', 'wblp-subhead', '读取世界书'),
+    block('wblp-check-grid',
+      flag('charPrimary', '角色主书', 'source'), flag('charAdditional', '附加书', 'source'),
+      flag('chatBook', '聊天书', 'source'), flag('globalBooks', '全局书', 'source')),
+    block('wblp-scan-row', labelText('wblp-scan-status', ''), rescan));
+  const custom = prefGroup('character', '别名与屏蔽词',
+    block('wblp-card-context', '当前角色卡 · ' + state.currentCardLabel),
+    textSetting('card-aliases', 'extraAliasesText', '本卡额外别名', '每行一条，例如 茶棘 = 棘茶龙，龙娘'),
+    textSetting('card-excludes', 'excludedWordsText', '本卡屏蔽词', '用逗号或换行分隔'),
+    textSetting('global-excludes', 'globalExcludedWords', '全局屏蔽词', '所有角色卡都不画线的词'));
+  m.bodyEl.replaceChildren(versionCard(), orbGallery(), readerChoices(), scope, custom);
+  updateSettingsPanelUI();
+}
 
-  byId('wblp-global-excludes')?.addEventListener('input', ev => {
-    const value = ev.target.value;
-    scheduleTextApply(() => {
-      getSettings().globalExcludedWords = value;
-    });
+function mountSettingsPanel() {
+  if (document.getElementById(SETTINGS_PANEL_ID)) return updateSettingsPanelUI();
+  const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+  if (!host) return;
+  const wrapper = block('wblp-settings-root');
+  wrapper.id = SETTINGS_PANEL_ID;
+  const badge = labelText('wblp-update-badge', '');
+  badge.id = 'wblp-drawer-update-badge';
+  const toggle = block('inline-drawer-toggle inline-drawer-header',
+    ui('b', '', '世界书档案弹层'), badge, block('inline-drawer-icon fa-solid fa-circle-chevron-down down'));
+  const launch = action('menu_button', '打开主面板', () => openDirectoryModal(launch));
+  launch.id = 'wblp-btn-directory';
+  const recover = ui('input');
+  recover.type = 'checkbox';
+  recover.id = 'wblp-recover-orb';
+  recover.addEventListener('change', () => setPreference('orbEnabled', recover.checked, 'orb'));
+  const reset = action('menu_button', '重置悬浮窗位置', () => {
+    state.orb?.reset();
+    setPreference('orbEnabled', true, 'orb');
   });
+  reset.id = 'wblp-btn-reset-orb';
+  const content = block('inline-drawer-content', versionCard(true),
+    block('wblp-recovery', launch, ui('label', '', recover, '显示悬浮窗'), reset));
+  wrapper.append(block('inline-drawer', toggle, content));
+  host.append(wrapper);
+  updateSettingsPanelUI();
 }
 
 function updateSettingsPanelUI() {
-  const root = document.getElementById(SETTINGS_PANEL_ID);
-  if (!root) return;
+  if (!state.running) return;
   const settings = getSettings();
-  const profile = getCardProfile(settings, state.currentCardKey);
-  const byId = id => root.querySelector(`#${id}`);
-
-  const summary = byId('wblp-status-summary');
-  if (summary) {
-    const { totalEntries, activeEntries, keywordCount } = state.db.stats;
-    const bookNames = state.loadedBooks.map(b => b.name);
-    if (!bookNames.length) {
-      summary.textContent = `当前会话（${state.currentCardLabel}）：暂未检测到绑定的世界书。`;
-    } else {
-      summary.textContent = `当前会话（${state.currentCardLabel}）：已加载 ${bookNames.length} 本世界书（${bookNames.join('、')}），共收录 ${totalEntries} 条档案，其中 ${activeEntries} 条参与画线（${keywordCount} 个可点击词）。`;
-    }
+  const toggle = document.getElementById('wblp-recover-orb');
+  if (toggle) toggle.checked = settings.orbEnabled;
+  const m = state.modal;
+  if (m.isOpen && m.viewMode === 'settings') {
+    const root = m.bodyEl;
+    root.querySelectorAll('[data-flag]').forEach(node => {
+      node.checked = (node.dataset.source ? settings.sources : settings)[node.dataset.flag];
+    });
+    root.querySelectorAll('[data-mascot-id]').forEach(btn => {
+      const current = settings.mascotRandom ? Number(document.getElementById('wblp-orb-root')?.dataset.mascot) : settings.mascotId;
+      btn.setAttribute('aria-pressed', String(Number(btn.dataset.mascotId) === current));
+    });
+    root.querySelectorAll('[data-pref],[data-skin]').forEach(btn => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.skin
+        ? btn.dataset.skin === settings.theme : btn.dataset.value === settings[btn.dataset.pref]));
+    });
+    const stats = root.querySelector('.wblp-scan-status');
+    if (stats) stats.textContent = state.loadedBooks.length + ' 本世界书 · ' + state.db.stats.totalEntries + ' 条档案';
   }
-
-  const setChecked = (id, val) => { const el = byId(id); if (el) el.checked = Boolean(val); };
-  const setVal = (id, val) => {
-    const el = byId(id);
-    if (el && document.activeElement !== el) el.value = String(val ?? '');
-  };
-
-  setChecked('wblp-opt-enabled', settings.enabled);
-  setChecked('wblp-opt-constant', settings.includeConstant);
-  setChecked('wblp-opt-selective', settings.includeSelective);
-  setChecked('wblp-opt-disabled', settings.includeDisabled);
-  setChecked('wblp-opt-automute', settings.autoMuteCodeEntries);
-  setChecked('wblp-opt-usetitle', settings.useEntryTitle);
-  setChecked('wblp-opt-usekeys', settings.useEntryKeys);
-  setChecked('wblp-opt-slash', settings.splitSlashAliases);
-  setChecked('wblp-opt-dot', settings.deriveDotPrefixAlias);
-  setChecked('wblp-opt-clean', settings.cleanPromptNoise);
-  setChecked('wblp-opt-innerlink', settings.enableInnerLinks);
-
-  setChecked('wblp-src-primary', settings.sources.charPrimary);
-  setChecked('wblp-src-additional', settings.sources.charAdditional);
-  setChecked('wblp-src-chat', settings.sources.chatBook);
-  setChecked('wblp-src-global', settings.sources.globalBooks);
-
-  setVal('wblp-opt-theme', settings.theme);
-  setVal('wblp-opt-underline', settings.underlineStyle);
-  setVal('wblp-opt-fontsize', settings.fontSize);
-  setVal('wblp-opt-minlen', settings.minAliasLength);
-  setVal('wblp-card-aliases', profile.extraAliasesText);
-  setVal('wblp-card-excludes', profile.excludedWordsText);
-  setVal('wblp-global-excludes', settings.globalExcludedWords);
   updateUpdaterUI();
 }
-
 /* ==================== 事件绑定、焦点管理与精准增量监听 ==================== */
 
 function getFocusableElements() {
   const dialog = state.modal.dialog;
   if (!dialog) return [];
   const nodes = dialog.querySelectorAll('button:not([hidden]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
-  return [...nodes].filter(el => el.getClientRects().length > 0);
+  return [...nodes].filter(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length > 0);
 }
 
 function trapModalFocus(ev) {
@@ -2342,7 +2245,7 @@ function trapModalFocus(ev) {
   const last = list[list.length - 1];
   const active = document.activeElement;
   if (ev.shiftKey) {
-    if (active === first || !state.modal.dialog.contains(active)) {
+    if (active === first || active === state.modal.dialog || !state.modal.dialog.contains(active)) {
       ev.preventDefault();
       last.focus();
     }
@@ -2409,7 +2312,7 @@ function addSTEvent(eventName, handler) {
   const ctx = getSTContext();
   if (!ctx || !ctx.eventSource || !eventName) return;
   ctx.eventSource.on(eventName, handler);
-  state.stListeners.push([eventName, handler]);
+  state.stListeners.push([ctx.eventSource, eventName, handler]);
 }
 
 function observeChatContainer() {
@@ -2431,6 +2334,7 @@ function observeChatContainer() {
       if (!el || typeof el.closest !== 'function') continue;
       if (el.closest(`#${OVERLAY_ID}`)) continue;
 
+      if (m.type === 'characterData' && !el.closest('[data-wblp-link]')) state.processedTexts.delete(targetNode);
       const mesText = el.closest('.mes_text');
       if (mesText) {
         dirtyFloors.add(mesText);
@@ -2489,6 +2393,7 @@ function bindHostEvents() {
   addSTEvent(ev.CHAT_CHANGED || 'chat_id_changed', () => {
     state.streaming = false;
     closeModal();
+    Object.assign(state.modal, { dirQuery: '', dirFilter: 'all', dirLimit: 80, wvCategory: 'all', wvQuery: '' });
     observeChatContainer();
     void reloadWorldbooks(false);
   });
@@ -2517,10 +2422,16 @@ function bindHostEvents() {
 function startRuntime() {
   if (state.running) return;
   state.running = true;
+  state.activated = true;
+  cancelBoot();
+  state.abort = new AbortController();
+  state.updater = { ...state.updater, status: 'idle', autoChecked: false, message: '', remoteVersion: '' };
   getSettings();
   applyRootAttributes();
   mountSettingsPanel();
   ensureModal();
+  state.orb = createOrb({ getSettings, saveSettings, onOpen: openDirectoryModal });
+  updateUpdaterUI();
   bindHostEvents();
   observeChatContainer();
   void reloadWorldbooks(false);
@@ -2541,6 +2452,12 @@ function startRuntime() {
 function stopRuntime(removeSettingsPanel = true) {
   if (!state.running) return;
   state.running = false;
+  state.abort?.abort();
+  state.abort = null;
+  state.orb?.destroy();
+  state.orb = null;
+  state.editTimer = null;
+  state.bookCache.clear();
   state.streaming = false;
   state.reloadSeq++;
 
@@ -2559,11 +2476,8 @@ function stopRuntime(removeSettingsPanel = true) {
   }
   state.docListeners.length = 0;
 
-  const ctx = getSTContext();
-  if (ctx && ctx.eventSource && typeof ctx.eventSource.removeListener === 'function') {
-    for (const [eventName, handler] of state.stListeners) {
-      try { ctx.eventSource.removeListener(eventName, handler); } catch {}
-    }
+  for (const [source, name, handler] of state.stListeners) {
+    try { (source.removeListener || source.off)?.call(source, name, handler); } catch {}
   }
   state.stListeners.length = 0;
 
@@ -2573,7 +2487,11 @@ function stopRuntime(removeSettingsPanel = true) {
 
   if (state.modal.overlay) {
     state.modal.overlay.remove();
-    state.modal.overlay = null;
+    for (const key of Object.keys(state.modal)) {
+      if (state.modal[key] instanceof Node || key === 'tabs') state.modal[key] = null;
+    }
+    document.documentElement.removeAttribute('data-wblp-theme');
+    document.documentElement.removeAttribute('data-wblp-underline');
   }
 
   if (removeSettingsPanel) {
@@ -2587,11 +2505,12 @@ const publicApi = {
   reload: () => reloadWorldbooks(true),
   refresh: () => rebuildDatabaseAndRelink(),
   openDirectory: () => openDirectoryModal(null),
+  openSettings: () => openPage('settings'),
   openWorldview: mode => openWorldviewModal(null, mode),
   openEntry: entryId => showEntryById(entryId, null, false),
   checkUpdate: () => checkExtensionUpdate(true),
   getStats: () => ({ ...state.db.stats, books: state.loadedBooks.slice() }),
-  destroy: () => stopRuntime(true),
+  destroy: () => onDisable(),
 };
 
 export function onInstall() {
@@ -2611,6 +2530,8 @@ export function onEnable() {
 }
 
 export function onDisable() {
+  state.activated = true;
+  cancelBoot();
   stopRuntime(true);
   if (globalThis[GLOBAL_API_NAME] === publicApi) {
     delete globalThis[GLOBAL_API_NAME];
@@ -2624,19 +2545,26 @@ export async function onClean() {
     ctx.extensionSettings[EXTENSION_ID] = mergeSettings(DEFAULT_SETTINGS);
     saveSettings();
   }
-  rebuildDatabaseAndRelink();
+  state.fallbackSettings = mergeSettings(DEFAULT_SETTINGS);
+  if (state.running) {
+    closeModal();
+    state.orb?.sync();
+    await reloadWorldbooks(true);
+  }
 }
 
-// 兼容未实现 manifest.hooks.activate 的旧版 SillyTavern（v1.14 ~ v1.16）：DOM 就绪后若尚未激活则自动幂等启动一次
+// 兼容尚未调用 manifest 生命周期的宿主，也允许在延迟启动前停用。
+let bootTimer;
+function cancelBoot() {
+  clearTimeout(bootTimer);
+  if (typeof document !== 'undefined') document.removeEventListener('DOMContentLoaded', deferBoot);
+}
+function deferBoot() {
+  bootTimer = setTimeout(() => {
+    if (!state.activated && !state.running && globalThis.SillyTavern) onActivate();
+  }, 120);
+}
 if (typeof document !== 'undefined') {
-  const fallbackBoot = () => {
-    if (!state.activated && !state.running && globalThis.SillyTavern) {
-      onActivate();
-    }
-  };
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => setTimeout(fallbackBoot, 120), { once: true });
-  } else {
-    setTimeout(fallbackBoot, 120);
-  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', deferBoot, { once: true });
+  else deferBoot();
 }
