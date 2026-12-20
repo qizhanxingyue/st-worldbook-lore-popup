@@ -15,6 +15,7 @@ import {
   normalizeRawEntry,
   buildLoreDatabase,
   prepareEntryContent,
+  extractSubEntrySlice,
   parseEntryTitle,
   compareSemver,
   buildWorldviewSummary,
@@ -454,4 +455,121 @@ console.log('\n=== 5. JSON 格式角色设定卡 vs 带角色名前缀状态栏/
   assert.ok(byCat.world?.some(i => i.title === '世界观'), 'JSON 世界观应准确归入世界背景与法则');
 
   console.log('PASS: JSON 角色设定卡开启画线、可读化转换及带前缀状态栏/叙事权限静默全部通过。');
+}
+
+console.log('\n=== 6. 多角色/多地点合集条目零 AI 单角色精准切片与安全兜底测试 ===');
+{
+  // 1) 《魔王&七魔将》真机列表角色块 + 多段外貌/性格格式
+  const demonLordsText = [
+    '【魔王与七魔将】',
+    '',
+    '性别: 魔王与七魔将中,除贝尔为女性外,其余均为男性.',
+    '',
+    '- 凯洛斯: 魔族之王,统治魔王城与魔王军',
+    '',
+    '「宁在地狱为王,不在天堂为奴.」',
+    '',
+    '外貌: 黑色及腰长发,血红瞳,苍白皮肤;身材高大精悍',
+    '',
+    '武器: 失乐园.六枚悬浮于身后的菱形黑晶,可随意志分解重组为任何形态',
+    '',
+    '七魔将:',
+    '',
+    '- 维德「嫉妒」：情报统领',
+    '',
+    '「以黑暗而隐秘的爱,毁了你的生命.」',
+    '',
+    '外貌: 银紫渐变短发,深紫色眼睛.右臂缠绕符文绷带,肩上常栖一只诅咒乌鸦',
+    '',
+    '装束: 深灰色无袖高领劲装,灰黑渐变披风下摆呈撕裂状;无声长靴',
+    '',
+    '性格: 阴鸷寡言,知道的永远比说出来的多,开口时往往有目的',
+    '',
+    '武器: 剜心双匕.一对扭曲的暗紫色骨刃,取自魔龙椎骨',
+    '',
+    '- 玛门「贪婪」：外交总管兼财务总管',
+    '',
+    '「我什么都抵挡得住,除了诱惑.」',
+    '',
+    '外貌: 如熔金落日般的耀眼柔顺短发,笑面迎人',
+  ].join('\n');
+
+  const wadeSlice = extractSubEntrySlice(demonLordsText, '维德', '魔王&七魔将');
+  assert.equal(wadeSlice.matched, true, '点击合集中的单角色“维德”应成功切出独立片段');
+  assert.equal(wadeSlice.subTitle, '维德「嫉妒」');
+  assert.equal(wadeSlice.shortTitle, '维德');
+  assert.ok(wadeSlice.sliceText.includes('情报统领') && wadeSlice.sliceText.includes('剜心双匕'), '切片应完整保留维德的全部段落');
+  assert.ok(!wadeSlice.sliceText.includes('凯洛斯') && !wadeSlice.sliceText.includes('玛门'), '切片不应混入凯洛斯或玛门的内容');
+
+  const epithetSlice = extractSubEntrySlice(demonLordsText, '嫉妒', '魔王&七魔将');
+  assert.equal(epithetSlice.matched, true, '点击角色代号“嫉妒”也应定位到维德片段');
+  assert.equal(epithetSlice.sliceText, wadeSlice.sliceText);
+
+  const honorificSlice = extractSubEntrySlice(demonLordsText, '维德大人', '魔王&七魔将', {
+    honorificSuffixes: ['大人', '先生'],
+  });
+  assert.equal(honorificSlice.matched, true, '带称谓后缀的点击词应能剥离后缀并命中维德片段');
+  assert.equal(honorificSlice.shortTitle, '维德');
+
+  const kairosSlice = extractSubEntrySlice(demonLordsText, '凯洛斯', '魔王&七魔将');
+  assert.equal(kairosSlice.matched, true, '点击“凯洛斯”应切出魔王段落');
+  assert.ok(kairosSlice.sliceText.includes('失乐园') && !kairosSlice.sliceText.includes('七魔将:'), '凯洛斯切片应在“七魔将:”分组标题前干净截断');
+
+  assert.equal(extractSubEntrySlice(demonLordsText, '魔王&七魔将', '魔王&七魔将').matched, false, '点击合集总标题本身应展示完整合集');
+  assert.equal(extractSubEntrySlice(demonLordsText, '魔王与七魔将', '魔王&七魔将').matched, false, '点击同义总标题应展示完整合集');
+  assert.equal(extractSubEntrySlice(demonLordsText, '失乐园', '魔王&七魔将').matched, false, '点击武器等非子标题触发词不应误伪装成角色切片，应交由全篇高亮滚屏兜底');
+
+  // 2) 《魔界地理》真机冒号小节 + 顶部单行领地词汇表混合格式
+  const demonGeoText = [
+    '- 渡鸦谷(维德): 多雾峡谷,情报网络中枢',
+    '- 金沙城(玛门): 商路交汇,魔界最大的贸易枢纽',
+    '- 烬原(洛迦): 靠近人魔边境的平原,军事前线',
+    '- 领地之间有商路连通,偶有摩擦与争端',
+    '',
+    '迷途林:',
+    '- 环绕极夜城外围的大片密林,树冠高大遮天',
+    '- 栖息各类野兽;低语凋零侵蚀时,野兽可能异变为魔物',
+    '',
+    '人魔边境:',
+    '- 位置: 大陆中南部,人类疆域与魔界之间',
+    '- 地形: 荒原/枯林/旧战场废墟',
+    '- 无人区: 缓冲区外围,低语凋零频繁爆发,驻军损耗极大',
+    '',
+    '与低语凋零:',
+    '- 魔族无净化手段,且狂化后破坏力远超人类',
+  ].join('\n');
+
+  const borderSlice = extractSubEntrySlice(demonGeoText, '人魔边境', '魔界地理');
+  assert.equal(borderSlice.matched, true, '点击“人魔边境”应精准提取冒号小节及全部下辖分点');
+  assert.ok(borderSlice.sliceText.includes('大陆中南部') && borderSlice.sliceText.includes('无人区:'), '小节内的带冒号子分点“无人区:”不应误截断当前小节');
+  assert.ok(!borderSlice.sliceText.includes('迷途林') && !borderSlice.sliceText.includes('与低语凋零:'), '不应混入前后相邻小节');
+
+  const citySlice = extractSubEntrySlice(demonGeoText, '金沙城', '魔界地理');
+  assert.equal(citySlice.matched, true, '点击词汇表地名“金沙城”应单独切出该行');
+  assert.equal(citySlice.sliceText, '- 金沙城(玛门): 商路交汇,魔界最大的贸易枢纽');
+  assert.equal(extractSubEntrySlice(demonGeoText, '玛门', '魔界地理').matched, false, '单行地点词条括号内的领主名“(玛门)”不应被误当成玛门的人物主词条');
+
+  // 3) JSON 多角色合集对象转换后切片 + 连续“姓名：XXX”档案块切片
+  const multiNpcJson = prepareEntryContent(JSON.stringify({
+    何小满: { 身份: '工作室实习生', 性格: '活泼直率，说话快言快语' },
+    周桂芬: { 身份: '老城区社区阿姨', 性格: '热心肠，熟悉街坊邻里' },
+  }), { cleanPromptNoise: true });
+  const jsonSlice = extractSubEntrySlice(multiNpcJson.text, '周桂芬', '街坊配角合集');
+  assert.equal(jsonSlice.matched, true, 'JSON 多角色对象格式化后应能精准切出单个角色');
+  assert.ok(jsonSlice.sliceText.includes('老城区社区阿姨') && !jsonSlice.sliceText.includes('何小满'));
+
+  const nameBlocks = '姓名：老杰克\n身份：东门铁匠\n性格：沉默寡言\n\n姓名：小汤姆\n身份：钟楼学徒\n性格：机灵胆小';
+  const tomSlice = extractSubEntrySlice(nameBlocks, '小汤姆', '东门NPC');
+  assert.equal(tomSlice.matched, true, '连续“姓名：XXX”多角色档案应能精准切出目标角色');
+  assert.ok(tomSlice.sliceText.includes('钟楼学徒') && !tomSlice.sliceText.includes('老杰克'));
+
+  // 4) 单角色条目与未分段连贯散文安全兜底（绝不强行残缺截断）
+  const singleChar = '### 茶棘（棘茶龙娘）\n栖息在苍翠林苑深处的龙娘，喜欢午后晒太阳与甜茶点心。';
+  assert.equal(extractSubEntrySlice(singleChar, '茶棘', '茶棘').matched, false);
+  assert.equal(extractSubEntrySlice(singleChar, '棘茶龙娘', '茶棘').matched, false, '单角色条目通过别名触发时不应多此一举套上切片栏');
+
+  const unsegmentedProse = '老杰克与小汤姆常年一起守在雾港东门岗亭，老杰克嗜酒却眼力极准，小汤姆则负责在雾潮升起时敲响铜钟示警。';
+  assert.equal(extractSubEntrySlice(unsegmentedProse, '小汤姆', '东门岗亭守卫').matched, false, '无分节标志的连贯散文应安全回退至全篇高亮定位');
+
+  console.log('PASS: 多角色/多地点合集切片、代号与称谓识别、领主括号防误判及散文兜底全部通过。');
 }

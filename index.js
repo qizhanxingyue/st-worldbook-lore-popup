@@ -20,6 +20,8 @@ import {
   normalizeRawEntry,
   buildLoreDatabase,
   prepareEntryContent,
+  extractSubEntrySlice,
+  splitWordList,
   trimQuotes,
   buildWorldviewSummary,
   formatWorldviewMarkdown,
@@ -106,6 +108,12 @@ const state = {
     viewMode: 'entry',     // 'entry' | 'chooser' | 'directory' | 'worldview' | 'settings'
     currentEntryId: null,
     showingRaw: false,
+    focusAlias: '',
+    showingFullEntry: false,
+    activeSlice: null,
+    scopeBar: null,
+    scopeNoteEl: null,
+    scopeToggleBtn: null,
     historyStack: [],      // 页面、选中条目、滚动位置与焦点
     dirFilter: 'all',      // 'all' | 'active' | 'muted' | 'constant' | 'selective'
     dirQuery: '',
@@ -789,6 +797,9 @@ function openPage(key, opener = null, fromTab = false) {
   if (m.isOpen && m.viewMode === 'settings') flushTextChanges();
   openModalShell(opener);
   m.currentEntryId = null;
+  m.focusAlias = '';
+  m.showingFullEntry = false;
+  m.activeSlice = null;
   m.viewMode = key;
   m.tab = key;
   m.bodyEl.scrollTop = 0;
@@ -803,9 +814,9 @@ function focusQuiet(node) {
 function rememberView() {
   const m = state.modal;
   if (!m.isOpen) return;
-  const { viewMode, currentEntryId, showingRaw, tab, chooser } = m;
+  const { viewMode, currentEntryId, showingRaw, focusAlias, showingFullEntry, tab, chooser } = m;
   const focusIndex = [...m.bodyEl.querySelectorAll('button,[tabindex="0"]')].indexOf(document.activeElement);
-  m.historyStack.push({ viewMode, currentEntryId, showingRaw, tab, chooser, focusIndex, top: m.bodyEl.scrollTop });
+  m.historyStack.push({ viewMode, currentEntryId, showingRaw, focusAlias, showingFullEntry, tab, chooser, focusIndex, top: m.bodyEl.scrollTop });
   if (m.historyStack.length > 60) m.historyStack.shift();
 }
 function restoreView() {
@@ -817,8 +828,12 @@ function restoreView() {
   if (m.viewMode === 'settings') flushTextChanges();
   m.tab = prev.tab;
   if (prev.viewMode === 'entry') {
-    showEntryById(prev.currentEntryId);
-    if (prev.showingRaw) { m.showingRaw = true; renderCurrentEntryBody(); }
+    showEntryById(prev.currentEntryId, m.opener, false, prev.focusAlias || '');
+    if (prev.showingRaw || prev.showingFullEntry) {
+      m.showingRaw = Boolean(prev.showingRaw);
+      m.showingFullEntry = Boolean(prev.showingFullEntry);
+      renderCurrentEntryBody();
+    }
   } else if (prev.viewMode === 'chooser') {
     openChooserModal(prev.chooser.alias, prev.chooser.candidateIds);
   } else openPage(prev.viewMode);
@@ -832,6 +847,10 @@ function updateHeader() {
   m.overlay.dataset.view = m.viewMode;
   m.backBtn.hidden = !m.historyStack.length;
   m.rawToggleBtn.hidden = m.viewMode !== 'entry';
+  if (m.viewMode !== 'entry' && m.scopeBar) {
+    m.scopeBar.hidden = true;
+    m.scopeToggleBtn.hidden = true;
+  }
   for (const [key, btn] of m.tabs) {
     btn.setAttribute('aria-selected', String(m.tab === key));
     btn.tabIndex = m.tab === key ? 0 : -1;
@@ -894,6 +913,14 @@ function ensureModal() {
     tabs.set(key, btn);
     strip.append(btn);
   }
+  const scopeNoteEl = labelText('wblp-scope-note', '');
+  const scopeToggleBtn = action('wblp-scope-btn', '', () => {
+    m.showingFullEntry = !m.showingFullEntry;
+    renderCurrentEntryBody();
+  });
+  scopeToggleBtn.hidden = true;
+  const scopeBar = block('wblp-scope-bar', scopeNoteEl, scopeToggleBtn);
+  scopeBar.hidden = true;
   const bodyEl = block('wblp-body');
   bodyEl.id = 'wblp-page';
   bodyEl.tabIndex = 0;
@@ -901,14 +928,15 @@ function ensureModal() {
   const footLeftEl = ui('span');
   const footRightEl = ui('span');
   const footer = block('wblp-foot', footLeftEl, footRightEl);
-  dialog.append(head, strip, bodyEl, footer);
+  dialog.append(head, strip, scopeBar, bodyEl, footer);
   overlay.append(dialog);
   overlay.addEventListener('click', ev => {
     if (ev.target === overlay) return closeModal();
     const choice = closestFromTarget(ev.target, '[data-wblp-choose]');
     if (choice) {
+      const chosenAlias = m.chooser?.alias || '';
       rememberView();
-      showEntryById(choice.dataset.wblpChoose);
+      showEntryById(choice.dataset.wblpChoose, m.opener, false, chosenAlias);
       return;
     }
     const inner = closestFromTarget(ev.target, '[data-wblp-inner]');
@@ -916,7 +944,7 @@ function ensureModal() {
   });
   document.body.append(overlay);
   Object.assign(m, { overlay, dialog, kickerEl, backBtn, rawToggleBtn, tabs, closeBtn,
-    titleEl, subtitleEl, bodyEl, footer, footLeftEl, footRightEl });
+    titleEl, subtitleEl, scopeBar, scopeNoteEl, scopeToggleBtn, bodyEl, footer, footLeftEl, footRightEl });
   applyRootAttributes();
 }
 
@@ -944,6 +972,9 @@ function closeModal() {
   m.historyStack = [];
   m.chooser = null;
   m.currentEntryId = null;
+  m.focusAlias = '';
+  m.showingFullEntry = false;
+  m.activeSlice = null;
   m.vpCleanup?.();
   m.overlay.hidden = true;
   m.bodyEl.replaceChildren();
@@ -953,10 +984,20 @@ function closeModal() {
 }
 /* ---------- 安全富文本排版 + 弹窗内关联词互跳 ---------- */
 
-function appendInlineWithLinks(parent, text, currentEntryId) {
+function appendInlineWithLinks(parent, text, currentEntryId, linkContext = null) {
   const settings = getSettings();
   const trie = (settings.enableInnerLinks && state.db.trie && currentEntryId) ? state.db.trie : null;
-  const excludeSet = currentEntryId ? new Set([currentEntryId]) : null;
+  const allowSiblings = Boolean(linkContext && linkContext.allowSameEntrySiblings);
+  const selfTokens = (linkContext && linkContext.selfTokens) || null;
+  const excludeSet = (!allowSiblings && currentEntryId) ? new Set([currentEntryId]) : null;
+
+  const isSelfSliceAlias = alias => {
+    if (!allowSiblings || !currentEntryId) return false;
+    const ids = state.db.aliasIndex.get(alias) || [];
+    if (!ids.length || ids.some(id => id !== currentEntryId)) return false;
+    if (!selfTokens) return false;
+    return selfTokens.has(trimQuotes(alias).replace(/\s+/g, '').toLowerCase());
+  };
 
   const appendPlainWithInnerLinks = segment => {
     if (!segment) return;
@@ -971,6 +1012,7 @@ function appendInlineWithLinks(parent, text, currentEntryId) {
     }
     let pos = 0;
     for (const h of hits) {
+      if (isSelfSliceAlias(h.alias)) continue;
       if (h.start > pos) {
         parent.appendChild(document.createTextNode(segment.slice(pos, h.start)));
       }
@@ -1010,7 +1052,7 @@ function appendInlineWithLinks(parent, text, currentEntryId) {
   if (last < src.length) appendPlainWithInnerLinks(src.slice(last));
 }
 
-function renderRichLoreText(container, text, currentEntryId) {
+function renderRichLoreText(container, text, currentEntryId, linkContext = null) {
   container.textContent = '';
   const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
   let list = null;
@@ -1056,7 +1098,7 @@ function renderRichLoreText(container, text, currentEntryId) {
       closeList();
       const level = Math.min(6, heading[1].length + 2);
       const h = document.createElement(`h${level}`);
-      appendInlineWithLinks(h, heading[2], currentEntryId);
+      appendInlineWithLinks(h, heading[2], currentEntryId, linkContext);
       container.appendChild(h);
       continue;
     }
@@ -1066,7 +1108,7 @@ function renderRichLoreText(container, text, currentEntryId) {
       closeList();
       const div = document.createElement('div');
       div.className = 'wblp-section';
-      appendInlineWithLinks(div, section[0], currentEntryId);
+      appendInlineWithLinks(div, section[0], currentEntryId, linkContext);
       container.appendChild(div);
       continue;
     }
@@ -1084,7 +1126,7 @@ function renderRichLoreText(container, text, currentEntryId) {
         container.appendChild(list);
       }
       const li = document.createElement('li');
-      appendInlineWithLinks(li, ulMatch[1], currentEntryId);
+      appendInlineWithLinks(li, ulMatch[1], currentEntryId, linkContext);
       list.appendChild(li);
       continue;
     }
@@ -1096,7 +1138,7 @@ function renderRichLoreText(container, text, currentEntryId) {
         container.appendChild(list);
       }
       const li = document.createElement('li');
-      appendInlineWithLinks(li, olMatch[1], currentEntryId);
+      appendInlineWithLinks(li, olMatch[1], currentEntryId, linkContext);
       list.appendChild(li);
       continue;
     }
@@ -1105,14 +1147,14 @@ function renderRichLoreText(container, text, currentEntryId) {
     if (quote) {
       closeList();
       const q = document.createElement('blockquote');
-      appendInlineWithLinks(q, quote[1], currentEntryId);
+      appendInlineWithLinks(q, quote[1], currentEntryId, linkContext);
       container.appendChild(q);
       continue;
     }
 
     closeList();
     const p = document.createElement('p');
-    appendInlineWithLinks(p, trimmed, currentEntryId);
+    appendInlineWithLinks(p, trimmed, currentEntryId, linkContext);
     container.appendChild(p);
   }
 
@@ -1123,6 +1165,72 @@ function renderRichLoreText(container, text, currentEntryId) {
     empty.textContent = '该条目暂无正文内容。';
     container.appendChild(empty);
   }
+}
+
+function highlightAndScrollToAlias(container, alias, preferredHeading = '') {
+  const needle = trimQuotes(String(alias || '').trim());
+  if (!container || !needle) return false;
+  const lowerNeedle = needle.toLowerCase();
+  const lowerPref = String(preferredHeading || '').trim().toLowerCase();
+
+  const findInRoot = root => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest('.wblp-whole-title, pre, code')) continue;
+      const idx = (node.nodeValue || '').toLowerCase().indexOf(lowerNeedle);
+      if (idx !== -1) return { node, idx };
+    }
+    return null;
+  };
+
+  let hit = null;
+  if (lowerPref) {
+    for (const blockEl of container.querySelectorAll('h3, h4, h5, h6, .wblp-section, li, p')) {
+      if ((blockEl.textContent || '').toLowerCase().includes(lowerPref)) {
+        hit = findInRoot(blockEl);
+        if (hit) break;
+      }
+    }
+  }
+  if (!hit) hit = findInRoot(container);
+  if (!hit) return false;
+
+  const targetNode = hit.idx > 0 ? hit.node.splitText(hit.idx) : hit.node;
+  if (targetNode.nodeValue.length > needle.length) {
+    targetNode.splitText(needle.length);
+  }
+  const mark = document.createElement('mark');
+  mark.className = 'wblp-focus-hit';
+  targetNode.parentNode.replaceChild(mark, targetNode);
+  mark.appendChild(targetNode);
+
+  // 仅滚动弹窗内部容器，避免在 iOS Safari 下带动底层酒馆聊天页面位移
+  const cRect = container.getBoundingClientRect();
+  const mRect = mark.getBoundingClientRect();
+  if (cRect.height > 0) {
+    const offset = (mRect.top - cRect.top) + container.scrollTop - Math.min(72, cRect.height * 0.22);
+    container.scrollTop = Math.max(0, Math.round(offset));
+  }
+  return true;
+}
+
+function buildSelfSliceTokens(focusAlias, slice) {
+  const set = new Set();
+  const add = raw => {
+    const s = trimQuotes(String(raw || '').trim()).replace(/\s+/g, '').toLowerCase();
+    if (s) set.add(s);
+  };
+  add(focusAlias);
+  if (slice) {
+    add(slice.shortTitle);
+    add(slice.subTitle);
+    for (const m of String(slice.subTitle || '').matchAll(/[「『“"（(]([^」』”"）)\n]{1,24})[」』”"）)]/g)) {
+      add(m[1]);
+    }
+  }
+  return set;
 }
 
 function renderCurrentEntryBody() {
@@ -1152,14 +1260,94 @@ function renderCurrentEntryBody() {
     m.rawToggleBtn.hidden = true;
   }
 
-  if (m.showingRaw) m.bodyEl.replaceChildren(ui('pre', 'wblp-codeblock', probeClean.rawText));
-  else if (!prepared.text && probeClean.hasCleanedDiff) {
+  const slice = (settings.focusSubEntries && m.focusAlias)
+    ? extractSubEntrySlice(probeClean.text, m.focusAlias, entry.title, {
+        entryDisplay: entry.display,
+        entryFullName: entry.fullName,
+        honorificSuffixes: splitWordList(settings.honorificSuffixes),
+      })
+    : { matched: false, sliceText: '', subTitle: '', shortTitle: '' };
+  m.activeSlice = slice;
+
+  const isFocusedView = Boolean(slice.matched && !m.showingFullEntry && !m.showingRaw);
+  const allOtherNames = [...new Set([...entry.parts.slice(1), ...entry.aliases, ...entry.derivedAliases])]
+    .filter(n => n && n !== entry.title);
+
+  if (isFocusedView) {
+    m.titleEl.textContent = slice.subTitle;
+    m.kickerEl.textContent = `摘自：${entry.title} · ${formatBookDisplayName(entry.bookName)}`;
+    const selfSet = buildSelfSliceTokens(m.focusAlias, slice);
+    const localNames = allOtherNames
+      .filter(n => !selfSet.has(trimQuotes(n).replace(/\s+/g, '').toLowerCase()) && slice.sliceText.includes(n))
+      .slice(0, 6);
+    if (localNames.length) {
+      m.subtitleEl.textContent = `本节关联词：${localNames.join(' / ')}`;
+      m.subtitleEl.hidden = false;
+    } else {
+      m.subtitleEl.textContent = '';
+      m.subtitleEl.hidden = true;
+    }
+  } else {
+    m.titleEl.textContent = entry.title;
+    const kickerParts = [formatBookDisplayName(entry.bookName)];
+    if (entry.category) kickerParts.push(entry.category);
+    kickerParts.push(entry.strategyType === 'constant' ? '常驻设定' : '触发词条');
+    m.kickerEl.textContent = kickerParts.join(' · ');
+    const topNames = allOtherNames.slice(0, 8);
+    if (topNames.length) {
+      m.subtitleEl.textContent = `关联词：${topNames.join(' / ')}`;
+      m.subtitleEl.hidden = false;
+    } else {
+      m.subtitleEl.textContent = '';
+      m.subtitleEl.hidden = true;
+    }
+  }
+
+  if (m.scopeBar) {
+    if (slice.matched && !m.showingRaw) {
+      m.scopeBar.hidden = false;
+      m.scopeToggleBtn.hidden = false;
+      if (!m.showingFullEntry) {
+        m.scopeNoteEl.textContent = `仅显示「${slice.shortTitle}」相关设定（合集：${entry.title}）`;
+        m.scopeToggleBtn.textContent = '查看合集全篇';
+      } else {
+        m.scopeNoteEl.textContent = `正在显示《${entry.title}》完整合集`;
+        m.scopeToggleBtn.textContent = `只看「${slice.shortTitle}」`;
+      }
+    } else {
+      m.scopeBar.hidden = true;
+      m.scopeToggleBtn.hidden = true;
+    }
+  }
+
+  if (m.showingRaw) {
+    m.bodyEl.replaceChildren(ui('pre', 'wblp-codeblock', probeClean.rawText));
+  } else if (isFocusedView) {
+    renderRichLoreText(m.bodyEl, slice.sliceText, entry.id, {
+      allowSameEntrySiblings: true,
+      selfTokens: buildSelfSliceTokens(m.focusAlias, slice),
+    });
+  } else if (!prepared.text && probeClean.hasCleanedDiff) {
     m.bodyEl.replaceChildren(block('wblp-empty', '净读已隐藏脚本和注释。可切换到原文查看。'));
-  } else renderRichLoreText(m.bodyEl, prepared.text, entry.id);
+  } else {
+    renderRichLoreText(m.bodyEl, prepared.text, entry.id);
+  }
+
+  const currentHeading = m.titleEl.textContent || entry.title;
   if (m.titleEl.scrollWidth > m.titleEl.clientWidth) {
-    m.bodyEl.prepend(ui('h3', 'wblp-whole-title', entry.title));
+    m.bodyEl.prepend(ui('h3', 'wblp-whole-title', currentHeading));
   }
   m.bodyEl.scrollTop = 0;
+
+  // 若在合集全篇模式或未分段散文合集中打开了具体子词条，自动高亮并滚至对应角色位置
+  if (!m.showingRaw && !isFocusedView && m.focusAlias) {
+    const normFocus = trimQuotes(m.focusAlias).replace(/\s+/g, '').toLowerCase();
+    const normTitle = trimQuotes(entry.title).replace(/\s+/g, '').toLowerCase();
+    const normDisplay = trimQuotes(entry.display).replace(/\s+/g, '').toLowerCase();
+    if (normFocus && normFocus !== normTitle && normFocus !== normDisplay) {
+      highlightAndScrollToAlias(m.bodyEl, m.focusAlias, slice.subTitle);
+    }
+  }
 }
 
 function formatBookDisplayName(bookName) {
@@ -1173,7 +1361,7 @@ function formatBookDisplayName(bookName) {
   return raw;
 }
 
-function showEntryById(entryId, opener, pushCurrentToHistory = false) {
+function showEntryById(entryId, opener, pushCurrentToHistory = false, clickedAlias = '') {
   const entry = state.db.entryMap.get(entryId);
   if (!entry) return;
 
@@ -1184,26 +1372,11 @@ function showEntryById(entryId, opener, pushCurrentToHistory = false) {
   m.viewMode = 'entry';
   m.currentEntryId = entryId;
   m.showingRaw = false;
-
-  const kickerParts = [formatBookDisplayName(entry.bookName)];
-  if (entry.category) kickerParts.push(entry.category);
-  kickerParts.push(entry.strategyType === 'constant' ? '常驻设定' : '触发词条');
-  m.kickerEl.textContent = kickerParts.join(' · ');
+  m.focusAlias = String(clickedAlias || '').trim();
+  m.showingFullEntry = false;
   m.kickerEl.title = entry.bookName || '';
 
   updateHeader();
-  m.titleEl.textContent = entry.title;
-
-  const otherNames = [...new Set([...entry.parts.slice(1), ...entry.aliases, ...entry.derivedAliases])]
-    .filter(n => n && n !== entry.title)
-    .slice(0, 8);
-  if (otherNames.length) {
-    m.subtitleEl.textContent = `关联词：${otherNames.join(' / ')}`;
-    m.subtitleEl.hidden = false;
-  } else {
-    m.subtitleEl.textContent = '';
-    m.subtitleEl.hidden = true;
-  }
 
   m.footLeftEl.textContent = formatBookDisplayName(entry.bookName);
   m.footLeftEl.title = entry.bookName;
@@ -1219,6 +1392,9 @@ function openChooserModal(alias, candidateIds, opener) {
   const m = state.modal;
   m.viewMode = 'chooser';
   m.currentEntryId = null;
+  m.focusAlias = '';
+  m.showingFullEntry = false;
+  m.activeSlice = null;
   m.chooser = { alias, candidateIds };
   updateHeader();
 
@@ -1266,7 +1442,18 @@ function openChooserModal(alias, candidateIds, opener) {
 function activateAlias(alias, opener, fromEntryId = null) {
   const trimmed = String(alias || '').trim();
   if (!trimmed) return;
-  let candidates = (state.db.aliasIndex.get(trimmed) || []).filter(id => id !== fromEntryId);
+  const allIds = state.db.aliasIndex.get(trimmed) || [];
+  let candidates = allIds.filter(id => id !== fromEntryId);
+  // 若当前正在阅读合集条目的某个单角色切片，允许点击同一合集内的其他角色直接切换至对方切片
+  if (!candidates.length && fromEntryId && allIds.includes(fromEntryId)) {
+    const m = state.modal;
+    if (m.viewMode === 'entry' && m.currentEntryId === fromEntryId && m.activeSlice?.matched && !m.showingFullEntry) {
+      const selfSet = buildSelfSliceTokens(m.focusAlias, m.activeSlice);
+      if (!selfSet.has(trimQuotes(trimmed).replace(/\s+/g, '').toLowerCase())) {
+        candidates = [fromEntryId];
+      }
+    }
+  }
   if (!candidates.length) return;
 
   // 若有多个候选，优先精确匹配显示标题的条目
@@ -1279,7 +1466,7 @@ function activateAlias(alias, opener, fromEntryId = null) {
   }
 
   if (candidates.length === 1) {
-    showEntryById(candidates[0], opener, state.modal.isOpen);
+    showEntryById(candidates[0], opener, state.modal.isOpen, trimmed);
   } else {
     if (state.modal.isOpen) rememberView();
     openChooserModal(trimmed, candidates, opener);
@@ -2085,7 +2272,9 @@ function readerChoices() {
   return prefGroup('quill', '阅读外观', themes,
     segments('underlineStyle', '正文标注', { dotted: '虚线', solid: '细实线', pill: '胶囊' }),
     segments('fontSize', '正文字号', { normal: '标准', large: '偏大' }),
-    block('wblp-check-grid', flag('cleanPromptNoise', '净读隐藏脚本块', 'view'),
+    block('wblp-check-grid',
+      flag('focusSubEntries', '合集条目聚焦单人', 'view'),
+      flag('cleanPromptNoise', '净读隐藏脚本块', 'view'),
       flag('enableInnerLinks', '弹窗内关联词互跳', 'view')));
 }
 

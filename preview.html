@@ -308,7 +308,7 @@ body {
 #wblp-overlay .wblp-subtitle { margin-top:10px }
 #wblp-overlay .wblp-close { width:40px; height:40px; border-radius:50%; border:1px solid var(--wblp-border); background:var(--wblp-nav) }
 #wblp-overlay .wblp-action-btn { border-radius:6px; padding:0 10px; background:var(--wblp-nav); color:var(--wblp-foil); font-size:13px; border:1px solid var(--wblp-border) }
-#wblp-overlay .wblp-tabs { flex:none; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); background:var(--wblp-nav); box-shadow:inset 0 1px var(--wblp-border) }
+#wblp-overlay .wblp-tabs { position:relative; z-index:2; flex:none; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); background:var(--wblp-nav); box-shadow:inset 0 1px var(--wblp-border) }
 #wblp-overlay .wblp-tab { position:relative; color:var(--wblp-head-muted); font-weight:600; letter-spacing:.04em; gap:9px; min-height:50px; white-space:nowrap }
 #wblp-overlay .wblp-tab[aria-selected="true"] {
   color:var(--wblp-foil); background:linear-gradient(0deg,#bf955429,transparent);
@@ -320,6 +320,25 @@ body {
 }
 #wblp-overlay .wblp-tab.wblp-notice::after {
   content:""; position:absolute; right:8%; top:7px; width:7px; height:7px; border-radius:50%; background:#f46c52;
+}
+#wblp-overlay .wblp-scope-bar {
+  flex:none; display:flex; align-items:center; justify-content:space-between; gap:10px;
+  padding:8px var(--wblp-pad); background:var(--wblp-chip-bg);
+  border-bottom:1px solid var(--wblp-divider); font-size:13px; color:var(--wblp-body-muted);
+}
+#wblp-overlay .wblp-scope-note {
+  flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+#wblp-overlay .wblp-scope-btn {
+  flex:none; min-height:30px; padding:0 12px; border-radius:999px;
+  font-size:12.5px; font-weight:600; color:var(--wblp-marker);
+  background:var(--wblp-card-bg); border:1px solid var(--wblp-card-border); white-space:nowrap;
+}
+#wblp-overlay .wblp-scope-btn:hover {
+  background:var(--wblp-card-hover); border-color:var(--wblp-line);
+}
+#wblp-overlay .wblp-scope-btn:focus-visible {
+  outline:2px solid var(--wblp-line); outline-offset:1px;
 }
 #wblp-overlay .wblp-body {
   flex:1 1 auto; min-height:0; padding:19px var(--wblp-pad) 23px; overflow-y:auto;
@@ -440,6 +459,17 @@ body {
 
 #wblp-overlay .wblp-inner-link:hover {
   background: var(--wblp-code-bg);
+}
+
+#wblp-overlay .wblp-body mark.wblp-focus-hit {
+  padding: 1px 5px;
+  margin: 0 1px;
+  border-radius: 4px;
+  color: var(--wblp-body-heading);
+  background: var(--wblp-chip-bg);
+  background: color-mix(in srgb, var(--wblp-line) 24%, transparent);
+  box-shadow: inset 0 -2px 0 var(--wblp-line);
+  font-weight: 600;
 }
 
 
@@ -635,6 +665,8 @@ body {
   #wblp-overlay .wblp-tab .wblp-icon { width:16px; height:16px }
   #wblp-overlay :is(.wblp-kicker,.wblp-subtitle) { font-size:12px }
   #wblp-overlay .wblp-body { padding-block:13px }
+  #wblp-overlay .wblp-scope-bar { padding-block:6px; gap:8px; font-size:12px }
+  #wblp-overlay .wblp-scope-btn { min-height:28px; padding:0 10px; font-size:12px }
   #wblp-overlay:is([data-view="entry"],[data-view="chooser"]) .wblp-seal { display:none }
   #wblp-overlay:is([data-view="entry"],[data-view="chooser"]) .wblp-caption { grid-column:1/3 }
   #wblp-overlay .wblp-head-actions { gap:4px }
@@ -835,7 +867,7 @@ body {
       </svg>
       <strong>世界书档案弹层</strong>
     </div>
-    <span>离线预览 · v1.2.0</span>
+    <span>离线预览 · v1.2.1</span>
   </div>
   <div class="sb-intro">
     <svg class="sb-orbits" viewBox="0 0 470 216" fill="none" aria-hidden="true">
@@ -886,7 +918,7 @@ body {
         </div>
         <div class="mes" mesid="2" is_user="false">
           <div class="mes-author">叙事者</div>
-          <div class="mes_text"><p>茶棘从吧台上抬起头。她翻开那张折角的便笺，指着落款笑了。“罗兰？这里有两位罗兰，你找的是哪一位？”</p></div>
+          <div class="mes_text"><p>茶棘从吧台上抬起头。她翻开那张折角的便笺，指着落款笑了。“罗兰？这里有两位罗兰，你找的是哪一位？若是问航路账目，倒是可以顺便去见见维德或玛门。”</p></div>
         </div>
       </div>
     </main>
@@ -990,6 +1022,10 @@ window.__WBLP_PREVIEW_MASCOTS__ = ["data:image/webp;base64,UklGRhjhAABXRUJQVlA4W
           uid: 204, comment: '折角的便笺', key: ['便笺'], constant: false,
           content: '纸页背面只有两行字。\n\n> 天亮前，别忘了桌上的那壶茶。',
         },
+        '205': {
+          uid: 205, comment: '[人物] 夜航执事合集', key: ['维德', '玛门'], constant: false,
+          content: '- 维德「夜枭」：情报执事\n\n外貌: 银灰短发，肩头总停着一只报信渡鸦。\n\n性格: 沉稳寡言，掌管雾港暗线密信。\n\n- 玛门「金秤」：账房总管\n\n外貌: 金色短发，随身携带一枚旧算盘与怀表。\n\n性格: 笑面迎人，精通远洋航路贸易。',
+        },
       },
     },
     [chatBook]: {
@@ -1078,7 +1114,7 @@ window.__WBLP_PREVIEW_MASCOTS__ = ["data:image/webp;base64,UklGRhjhAABXRUJQVlA4W
     }
     return json({}, 404);
   };
-})("1.2.0");
+})("1.2.1");
 </script>
 <script>
 (() => {
@@ -1094,7 +1130,7 @@ window.__WBLP_PREVIEW_MASCOTS__ = ["data:image/webp;base64,UklGRhjhAABXRUJQVlA4W
  */
 
 const EXTENSION_ID = 'st-worldbook-lore-popup';
-const EXTENSION_VERSION = '1.2.0';
+const EXTENSION_VERSION = '1.2.1';
 
 const MASCOT_NAMES = Object.freeze([
   '星卷法师', '银盾骑士', '森语精灵', '赤狐巫女', '观星学者', '幻彩药师',
@@ -1118,6 +1154,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   fontSize: 'normal',        // 'normal' | 'large'
   cleanPromptNoise: true,
   enableInnerLinks: true,
+  focusSubEntries: true,
   mascotId: 1,
   mascotRandom: false,
   orbEnabled: true,
@@ -1235,6 +1272,9 @@ function mergeSettings(raw) {
   return {
     ...DEFAULT_SETTINGS,
     ...src,
+    cleanPromptNoise: flag('cleanPromptNoise'),
+    enableInnerLinks: flag('enableInnerLinks'),
+    focusSubEntries: flag('focusSubEntries'),
     mascotId: Number.isInteger(src.mascotId) && src.mascotId >= 1 && src.mascotId <= MASCOT_COUNT
       ? src.mascotId : DEFAULT_SETTINGS.mascotId,
     mascotRandom: flag('mascotRandom'),
@@ -2045,6 +2085,452 @@ function prepareEntryContent(rawContent, options = {}) {
   };
 }
 
+/* ==================== 合集条目零 AI 单角色 / 单子项精准切片引擎 ==================== */
+
+const ATTRIBUTE_FIELD_NAMES = new Set([
+  '性别', '年龄', '身高', '体重', '生日', '生辰', '种族', '血统', '出身', '籍贯',
+  '身份', '职业', '职务', '职位', '定位', '头衔', '称号', '别名', '外号',
+  '所属', '阵营', '势力', '组织', '部门', '派系', '等级', '阶位', '序列', '境界', '实力',
+  '外貌', '外貌特征', '容貌', '长相', '体型', '身材', '发色', '瞳色',
+  '装束', '衣装', '衣着', '穿搭', '服饰', '穿着', '打扮', '常态装束',
+  '性格', '性格特点', '性格特征', '脾气', '作风', '行事风格', '属性', '萌点',
+  '武器', '装备', '佩剑', '法宝', '持有物', '随身物品', '道具', '装备与持有物', '相关物品',
+  '能力', '能力与专长', '技能', '天赋', '专长', '魔法', '术式', '功法', '神通', '特长', '战斗方式',
+  '背景', '背景故事', '背景经历', '历史经历', '经历', '生平', '过去', '往事', '简介', '概述', '基本档案',
+  '关系', '人际关系', '人物关系', '羁绊', '亲属', '同伴', '盟友', '敌对', '态度', '对玩家态度',
+  '喜好', '喜欢', '爱好', '厌恶', '讨厌', '畏惧', '弱点', '缺点', '秘密', '隐患', '目标', '愿望', '动机',
+  '台词', '代表台词', '口头禅', '口癖', '语气', '语调', '说话方式', '言谈举止', '习惯', '习惯细节',
+  '位置', '地理位置', '所在位置', '地形', '地貌', '气候', '环境', '地理环境', '建筑', '地标', '代表街区',
+  '缓冲区', '特产', '资源', '人口', '驻军', '防务', '统治者', '领主', '首领', '领袖', '总部', '据点', '下辖', '宗旨',
+  '规则', '运作规则', '特性', '特征', '效果', '副作用', '材质', '产地', '危险度', '警戒度', '习性',
+  '备注', '补充', '补充记录', '注意事项', '注', '说明', '其他', '轶事', '轶事与细节',
+]);
+
+const ATTRIBUTE_FIELD_EN_RE = /^(?:age|gender|sex|height|weight|race|role|class|title|aliases?|affiliation|appearance|outfit|clothing|personality|weapons?|equipment|abilities|skills|background|history|relationships?|likes|dislikes|weakness|secrets?|quotes?|speech|tone|location|terrain|climate|notes?|trivia|overview|description|profile)$/i;
+const NAME_STARTER_LABEL_RE = /^(?:姓名|全名|本名|真名|名字|名称|角色名?|人物名?|代号|称呼|name|fullname)$/i;
+
+function normalizeSubjectToken(str) {
+  return trimQuotes(String(str || '').replace(/\*\*|`/g, '').trim())
+    .replace(/\s+/g, '')
+    .toLowerCase();
+}
+
+function normalizeWholeTitleToken(str) {
+  return normalizeSubjectToken(str).replace(/[&＆与和、·]/g, '&');
+}
+
+function cleanFieldLabel(raw) {
+  return trimQuotes(
+    String(raw || '')
+      .replace(/\*\*|`/g, '')
+      .replace(/^\s*(?:[-*•]|\d+[.、)])\s*/, '')
+      .replace(/[:：]\s*$/, '')
+      .trim()
+  ).replace(/\s+/g, '');
+}
+
+function isAttributeFieldLabel(raw) {
+  const clean = cleanFieldLabel(raw);
+  if (!clean) return false;
+  return ATTRIBUTE_FIELD_NAMES.has(clean) || ATTRIBUTE_FIELD_EN_RE.test(clean);
+}
+
+function isNameStarterLabel(raw) {
+  const clean = cleanFieldLabel(raw);
+  return Boolean(clean) && NAME_STARTER_LABEL_RE.test(clean);
+}
+
+function trimPairedOuterQuotes(str) {
+  let s = String(str || '').trim();
+  const pairs = [
+    ['「', '」'], ['『', '』'], ['【', '】'], ['〖', '〗'], ['《', '》'],
+    ['“', '”'], ['（', '）'], ['(', ')'], ['[', ']'], ['"', '"'], ["'", "'"],
+  ];
+  let changed = true;
+  while (changed && s.length >= 2) {
+    changed = false;
+    for (const [open, close] of pairs) {
+      if (s.startsWith(open) && s.endsWith(close)) {
+        const inner = s.slice(open.length, s.length - close.length);
+        if (open === close || !inner.includes(close)) {
+          s = inner.trim();
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+  return s;
+}
+
+function matchSubjectHeader(rawHeader, targetNorms, allowParenAlias = false) {
+  const stripped = String(rawHeader || '')
+    .replace(/\*\*|`/g, '')
+    .replace(/^\s*\(?[0-9一二三四五六七八九十百]+\)?[.、)）]\s*/, '')
+    .replace(/[:：]\s*$/, '')
+    .trim();
+  if (!stripped || isAttributeFieldLabel(stripped) || isNameStarterLabel(stripped)) {
+    return { matched: false };
+  }
+
+  const parsed = parseEntryTitle(stripped);
+  const base = (parsed.display || stripped).trim();
+  if (!base || isAttributeFieldLabel(base) || isNameStarterLabel(base)) {
+    return { matched: false };
+  }
+
+  const primarySet = new Set();
+  const parenSet = new Set();
+
+  // 提取「嫉妒」、『贪婪』、“愚者”等角色称号/代号作为一级主体标识
+  for (const m of base.matchAll(/[「『“"]([^」』”"\n]{1,24})[」』”"]/g)) {
+    for (const part of m[1].split(/[\/｜|、,，]/)) {
+      const tok = normalizeSubjectToken(part);
+      if (tok) primarySet.add(tok);
+    }
+  }
+
+  // 提取（棘茶龙娘）、(玛门) 等圆括号补充信息作为二级括号标识
+  for (const m of base.matchAll(/[（(]([^）)\n]{1,28})[）)]/g)) {
+    for (const part of m[1].split(/[\/｜|、,，]/)) {
+      const tok = normalizeSubjectToken(part);
+      if (tok) parenSet.add(tok);
+    }
+  }
+
+  const core = base
+    .replace(/[「『“"][^」』”"\n]{1,24}[」』”"]/g, ' ')
+    .replace(/[（(][^）)\n]{1,28}[）)]/g, ' ')
+    .trim();
+
+  const coreParts = (core || base).split(/\s*[\/｜|]\s*/).map(s => s.trim()).filter(Boolean);
+  for (const part of coreParts) {
+    const tok = normalizeSubjectToken(part);
+    if (tok) primarySet.add(tok);
+    if (part.includes('·')) {
+      const segs = part.split('·').map(s => s.trim()).filter(Boolean);
+      if (segs.length >= 2) {
+        if (/^(?:npc|人物|角色|配角|女主|男主|明细|档案)$/i.test(segs[0])) {
+          const tail = normalizeSubjectToken(segs[segs.length - 1]);
+          if (tail) primarySet.add(tail);
+        } else {
+          const lead = normalizeSubjectToken(segs[0]);
+          if (lead) primarySet.add(lead);
+        }
+      }
+    }
+  }
+
+  const subTitle = trimPairedOuterQuotes(base) || base;
+  const shortTitle = trimPairedOuterQuotes(coreParts[0] || subTitle) || subTitle;
+
+  if (targetNorms.some(t => primarySet.has(t))) {
+    return { matched: true, priority: 1, subTitle, shortTitle };
+  }
+  if (allowParenAlias && targetNorms.some(t => parenSet.has(t))) {
+    return { matched: true, priority: 2, subTitle, shortTitle };
+  }
+  return { matched: false };
+}
+
+/**
+ * 从多角色/多地点合集条目（如《魔王&七魔将》《魔界地理》）中零 AI 精准切出当前点击角色的专属片段。
+ * 若条目是单角色条目、点击的就是合集总标题，或正文是无法安全切分的纯连贯散文，则返回 { matched: false } 交由全篇高亮定位兜底。
+ */
+function extractSubEntrySlice(cleanedText, targetAlias, entryTitle = '', options = {}) {
+  const noMatch = { matched: false, sliceText: '', subTitle: '', shortTitle: '' };
+  const body = String(cleanedText || '').replace(/\r\n?/g, '\n').trim();
+  const rawAlias = trimQuotes(String(targetAlias || '').trim());
+  if (!body || !rawAlias) return noMatch;
+
+  const targetNorm = normalizeSubjectToken(rawAlias);
+  if (!targetNorm) return noMatch;
+
+  const targetNorms = [targetNorm];
+  const honorifics = Array.isArray(options.honorificSuffixes) ? options.honorificSuffixes : [];
+  for (const sfx of honorifics) {
+    const cleanSfx = normalizeSubjectToken(sfx);
+    if (cleanSfx && targetNorm.length > cleanSfx.length && targetNorm.endsWith(cleanSfx)) {
+      targetNorms.push(targetNorm.slice(0, -cleanSfx.length));
+    }
+  }
+
+  // 若点击词本身就等于该条目的总标题（如直接点击“魔王&七魔将”或“魔界地理”），展示完整合集
+  const wholeTitles = [entryTitle, options.entryDisplay, options.entryFullName]
+    .map(t => String(t || '').trim())
+    .filter(Boolean);
+  const wholeNorms = new Set(wholeTitles.map(normalizeWholeTitleToken).filter(Boolean));
+  for (const wt of wholeTitles) {
+    const parsed = parseEntryTitle(wt);
+    if (parsed.display) wholeNorms.add(normalizeWholeTitleToken(parsed.display));
+  }
+  if (wholeNorms.has(normalizeWholeTitleToken(rawAlias))) {
+    return noMatch;
+  }
+
+  const isWholeBanner = candidate => wholeNorms.has(normalizeWholeTitleToken(candidate));
+
+  const lines = body.split('\n');
+  const meta = [];
+  let inFence = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+
+    if (trimmed.startsWith('```')) {
+      inFence = !inFence;
+      meta.push({ raw, trimmed, fenced: true, empty: false });
+      continue;
+    }
+    if (inFence) {
+      meta.push({ raw, trimmed, fenced: true, empty: false });
+      continue;
+    }
+    if (!trimmed) {
+      meta.push({ raw, trimmed: '', fenced: false, empty: true });
+      continue;
+    }
+
+    const info = {
+      raw,
+      trimmed,
+      fenced: false,
+      empty: false,
+      isHr: /^(?:-{3,}|[═=]{3,})$/.test(trimmed),
+      mdHeading: null,      // { level, head } (rank = level 1..6)
+      bracketHeading: null, // { head }         (rank = 7)
+      colonHeading: null,   // { head }         (rank = 8)
+      listItem: null,       // { indent, rest, entityHead, isAttrBullet, nameValue }
+      nameRecord: null,     // { nameValue }
+    };
+
+    if (!info.isHr) {
+      const md = /^(#{1,6})\s+(.+)$/.exec(trimmed);
+      if (md) {
+        const head = md[2].trim();
+        if (!isAttributeFieldLabel(head) && !isNameStarterLabel(head)) {
+          info.mdHeading = { level: md[1].length, head };
+        }
+      }
+
+      if (!info.mdHeading) {
+        const br = /^(?:【([^】]{1,30})】|〖([^〗]{1,30})〗|\[([^\]\n]{1,28})\])$/.exec(trimmed);
+        if (br) {
+          const head = (br[1] || br[2] || br[3] || '').trim();
+          if (!isAttributeFieldLabel(head) && !isNameStarterLabel(head)) {
+            info.bracketHeading = { head };
+          }
+        }
+      }
+
+      if (!info.mdHeading && !info.bracketHeading) {
+        const li = /^(\s*)(?:[-*•]|\d+[.、)])\s+(.+)$/.exec(raw);
+        if (li) {
+          const indent = li[1].replace(/\t/g, '  ').length;
+          const rest = li[2].trim();
+          let entityHead = null;
+          let isAttrBullet = false;
+          let nameValue = null;
+
+          const nameStarter = /^\*{0,2}(?:姓名|全名|本名|真名|名字|名称|角色名?|人物名?|代号|称呼|name|fullname)\*{0,2}\s*[:：]\s*(.+)$/i.exec(rest);
+          if (nameStarter) {
+            nameValue = nameStarter[1].split(/[；;，,\n]/)[0].trim();
+            isAttrBullet = true;
+          } else {
+            const attrCheck = /^\*{0,2}([^*:：\n]{1,16})\*{0,2}\s*[:：]/.exec(rest);
+            if (attrCheck && isAttributeFieldLabel(attrCheck[1])) {
+              isAttrBullet = true;
+            }
+          }
+
+          if (!isAttrBullet) {
+            const kv = /^(\*\*[^*\n]{1,30}\*\*|[^:：。！？\n]{1,30}?)\s*(?:[:：]|\s+[—\-]{1,2}\s+)\s*(.+)$/.exec(rest);
+            if (kv) {
+              const candidate = kv[1].trim();
+              if (!isAttributeFieldLabel(candidate) && !isNameStarterLabel(candidate)) {
+                entityHead = candidate;
+              }
+            } else {
+              const boldLead = /^\*\*([^*\n]{1,30})\*\*(?:\s+.+)?$/.exec(rest);
+              if (boldLead && !isAttributeFieldLabel(boldLead[1]) && !isNameStarterLabel(boldLead[1])) {
+                entityHead = boldLead[1].trim();
+              }
+            }
+          }
+
+          info.listItem = { indent, rest, entityHead, isAttrBullet, nameValue };
+          if (nameValue) info.nameRecord = { nameValue };
+        } else if (!trimmed.startsWith('>')) {
+          const plainName = /^\*{0,2}(?:姓名|全名|本名|真名|名字|名称|角色名?|人物名?|代号|称呼|name|fullname)\*{0,2}\s*[:：]\s*(.+)$/i.exec(trimmed);
+          if (plainName) {
+            info.nameRecord = { nameValue: plainName[1].split(/[；;，,\n]/)[0].trim() };
+          } else {
+            const col = /^(\*\*[^*\n]{1,28}\*\*|[^:：。！？，；\n]{1,26})[:：]$/.exec(trimmed) ||
+              /^\*\*([^*\n]{1,28})\*\*$/.exec(trimmed);
+            if (col) {
+              const head = col[1].trim();
+              if (!isAttributeFieldLabel(head) && !isNameStarterLabel(head)) {
+                info.colonHeading = { head };
+              }
+            }
+          }
+        }
+      }
+    }
+
+    meta.push(info);
+  }
+
+  const lineRank = idx => {
+    const m = meta[idx];
+    if (!m || m.fenced || m.empty) return 99;
+    if (m.isHr) return 0;
+    if (m.mdHeading) return m.mdHeading.level; // 1..6
+    if (m.bracketHeading) return 7;
+    if (m.colonHeading) return 8;
+    return 99;
+  };
+
+  const finalizeSlice = (startIdx, endIdx, matchObj) => {
+    let s = startIdx;
+    let e = endIdx;
+    while (s < e && meta[s].empty) s++;
+    while (e > s && meta[e - 1].empty) e--;
+    if (e <= s) return null;
+    const sliceText = lines.slice(s, e).join('\n').trim();
+    if (!sliceText) return null;
+    // 必须确实排除了至少 20 个字符的其他兄弟设定内容，防止单角色条目被无意义套上“查看全篇”条
+    if (body.length - sliceText.length < 20) return null;
+    return {
+      matched: true,
+      sliceText,
+      subTitle: matchObj.subTitle || rawAlias,
+      shortTitle: matchObj.shortTitle || matchObj.subTitle || rawAlias,
+    };
+  };
+
+  const pickBestSection = (candidates, rankFn) => {
+    if (!candidates.length) return null;
+    let best = null;
+    for (const cand of candidates) {
+      if (isWholeBanner(cand.head)) continue;
+      const m = matchSubjectHeader(cand.head, targetNorms, true);
+      if (!m.matched) continue;
+      if (!best || m.priority < best.match.priority) {
+        best = { cand, match: m };
+        if (m.priority === 1) break;
+      }
+    }
+    if (!best) return null;
+    const start = best.cand.index;
+    const myRank = rankFn(best.cand);
+    let end = meta.length;
+    for (let k = start + 1; k < meta.length; k++) {
+      const r = lineRank(k);
+      if (r <= myRank) {
+        end = k;
+        break;
+      }
+    }
+    return finalizeSlice(start, end, best.match);
+  };
+
+  // 策略 A：Markdown 标题分节（# 维德 / ### 茶棘）
+  const mdCandidates = [];
+  for (let i = 0; i < meta.length; i++) {
+    if (meta[i].mdHeading) mdCandidates.push({ index: i, ...meta[i].mdHeading });
+  }
+  const mdHit = pickBestSection(mdCandidates, c => c.level);
+  if (mdHit) return mdHit;
+
+  // 策略 B：书名号/方括号分节（【何小满】 / 【周桂芬】）
+  const bracketCandidates = [];
+  for (let i = 0; i < meta.length; i++) {
+    if (meta[i].bracketHeading) bracketCandidates.push({ index: i, ...meta[i].bracketHeading });
+  }
+  const bracketHit = pickBestSection(bracketCandidates, () => 7);
+  if (bracketHit) return bracketHit;
+
+  // 策略 C：独立冒号/加粗小节头（如《魔界地理》中的 "迷途林:"、"人魔边境:"）
+  const colonCandidates = [];
+  for (let i = 0; i < meta.length; i++) {
+    if (meta[i].colonHeading) colonCandidates.push({ index: i, ...meta[i].colonHeading });
+  }
+  const colonHit = pickBestSection(colonCandidates, () => 8);
+  if (colonHit) return colonHit;
+
+  // 策略 D：列表角色块与词汇表项（如《魔王&七魔将》中的 "- 维德「嫉妒」：情报统领" + 多段外貌/性格，或 "- 金沙城(玛门): ..."）
+  const bulletEntities = [];
+  for (let i = 0; i < meta.length; i++) {
+    const li = meta[i].listItem;
+    if (li && li.entityHead && !isWholeBanner(li.entityHead)) {
+      bulletEntities.push({ index: i, indent: li.indent, head: li.entityHead });
+    }
+  }
+  if (bulletEntities.length >= 2) {
+    let bestBullet = null;
+    for (const b of bulletEntities) {
+      let end = meta.length;
+      for (let k = b.index + 1; k < meta.length; k++) {
+        const mk = meta[k];
+        if (mk.fenced || mk.empty) continue;
+        if (lineRank(k) <= 8) {
+          end = k;
+          break;
+        }
+        if (mk.listItem && mk.listItem.indent <= b.indent && !mk.listItem.isAttrBullet) {
+          end = k;
+          break;
+        }
+      }
+      let nonEmptyCount = 0;
+      for (let k = b.index; k < end; k++) {
+        if (!meta[k].empty) nonEmptyCount++;
+      }
+      // 单行词条（如 "- 金沙城(玛门): ..."）括号内往往是领主/归属注释而非别名，仅多行档案块开启括号别名匹配
+      const allowParen = nonEmptyCount >= 2;
+      const m = matchSubjectHeader(b.head, targetNorms, allowParen);
+      if (!m.matched) continue;
+      if (!bestBullet || m.priority < bestBullet.match.priority) {
+        bestBullet = { start: b.index, end, match: m };
+        if (m.priority === 1) break;
+      }
+    }
+    if (bestBullet) {
+      const hit = finalizeSlice(bestBullet.start, bestBullet.end, bestBullet.match);
+      if (hit) return hit;
+    }
+  }
+
+  // 策略 E：多组“姓名：XXX / 名称：XXX”连续档案块（兼容 --- 分隔或空行分隔）
+  const nameRecords = [];
+  for (let i = 0; i < meta.length; i++) {
+    if (meta[i].nameRecord && meta[i].nameRecord.nameValue) {
+      nameRecords.push({ index: i, head: meta[i].nameRecord.nameValue });
+    }
+  }
+  if (nameRecords.length >= 2) {
+    for (let r = 0; r < nameRecords.length; r++) {
+      const rec = nameRecords[r];
+      const m = matchSubjectHeader(rec.head, targetNorms, true);
+      if (!m.matched) continue;
+      const nextRecIndex = r + 1 < nameRecords.length ? nameRecords[r + 1].index : meta.length;
+      let end = nextRecIndex;
+      for (let k = rec.index + 1; k < nextRecIndex; k++) {
+        if (lineRank(k) <= 8) {
+          end = k;
+          break;
+        }
+      }
+      const hit = finalizeSlice(rec.index, end, m);
+      if (hit) return hit;
+    }
+  }
+
+  return noMatch;
+}
+
 /* ==================== 版本号比较与零 AI 世界观总结引擎 ==================== */
 
 function compareSemver(verA, verB) {
@@ -2742,6 +3228,12 @@ const state = {
     viewMode: 'entry',     // 'entry' | 'chooser' | 'directory' | 'worldview' | 'settings'
     currentEntryId: null,
     showingRaw: false,
+    focusAlias: '',
+    showingFullEntry: false,
+    activeSlice: null,
+    scopeBar: null,
+    scopeNoteEl: null,
+    scopeToggleBtn: null,
     historyStack: [],      // 页面、选中条目、滚动位置与焦点
     dirFilter: 'all',      // 'all' | 'active' | 'muted' | 'constant' | 'selective'
     dirQuery: '',
@@ -3425,6 +3917,9 @@ function openPage(key, opener = null, fromTab = false) {
   if (m.isOpen && m.viewMode === 'settings') flushTextChanges();
   openModalShell(opener);
   m.currentEntryId = null;
+  m.focusAlias = '';
+  m.showingFullEntry = false;
+  m.activeSlice = null;
   m.viewMode = key;
   m.tab = key;
   m.bodyEl.scrollTop = 0;
@@ -3439,9 +3934,9 @@ function focusQuiet(node) {
 function rememberView() {
   const m = state.modal;
   if (!m.isOpen) return;
-  const { viewMode, currentEntryId, showingRaw, tab, chooser } = m;
+  const { viewMode, currentEntryId, showingRaw, focusAlias, showingFullEntry, tab, chooser } = m;
   const focusIndex = [...m.bodyEl.querySelectorAll('button,[tabindex="0"]')].indexOf(document.activeElement);
-  m.historyStack.push({ viewMode, currentEntryId, showingRaw, tab, chooser, focusIndex, top: m.bodyEl.scrollTop });
+  m.historyStack.push({ viewMode, currentEntryId, showingRaw, focusAlias, showingFullEntry, tab, chooser, focusIndex, top: m.bodyEl.scrollTop });
   if (m.historyStack.length > 60) m.historyStack.shift();
 }
 function restoreView() {
@@ -3453,8 +3948,12 @@ function restoreView() {
   if (m.viewMode === 'settings') flushTextChanges();
   m.tab = prev.tab;
   if (prev.viewMode === 'entry') {
-    showEntryById(prev.currentEntryId);
-    if (prev.showingRaw) { m.showingRaw = true; renderCurrentEntryBody(); }
+    showEntryById(prev.currentEntryId, m.opener, false, prev.focusAlias || '');
+    if (prev.showingRaw || prev.showingFullEntry) {
+      m.showingRaw = Boolean(prev.showingRaw);
+      m.showingFullEntry = Boolean(prev.showingFullEntry);
+      renderCurrentEntryBody();
+    }
   } else if (prev.viewMode === 'chooser') {
     openChooserModal(prev.chooser.alias, prev.chooser.candidateIds);
   } else openPage(prev.viewMode);
@@ -3468,6 +3967,10 @@ function updateHeader() {
   m.overlay.dataset.view = m.viewMode;
   m.backBtn.hidden = !m.historyStack.length;
   m.rawToggleBtn.hidden = m.viewMode !== 'entry';
+  if (m.viewMode !== 'entry' && m.scopeBar) {
+    m.scopeBar.hidden = true;
+    m.scopeToggleBtn.hidden = true;
+  }
   for (const [key, btn] of m.tabs) {
     btn.setAttribute('aria-selected', String(m.tab === key));
     btn.tabIndex = m.tab === key ? 0 : -1;
@@ -3530,6 +4033,14 @@ function ensureModal() {
     tabs.set(key, btn);
     strip.append(btn);
   }
+  const scopeNoteEl = labelText('wblp-scope-note', '');
+  const scopeToggleBtn = action('wblp-scope-btn', '', () => {
+    m.showingFullEntry = !m.showingFullEntry;
+    renderCurrentEntryBody();
+  });
+  scopeToggleBtn.hidden = true;
+  const scopeBar = block('wblp-scope-bar', scopeNoteEl, scopeToggleBtn);
+  scopeBar.hidden = true;
   const bodyEl = block('wblp-body');
   bodyEl.id = 'wblp-page';
   bodyEl.tabIndex = 0;
@@ -3537,14 +4048,15 @@ function ensureModal() {
   const footLeftEl = ui('span');
   const footRightEl = ui('span');
   const footer = block('wblp-foot', footLeftEl, footRightEl);
-  dialog.append(head, strip, bodyEl, footer);
+  dialog.append(head, strip, scopeBar, bodyEl, footer);
   overlay.append(dialog);
   overlay.addEventListener('click', ev => {
     if (ev.target === overlay) return closeModal();
     const choice = closestFromTarget(ev.target, '[data-wblp-choose]');
     if (choice) {
+      const chosenAlias = m.chooser?.alias || '';
       rememberView();
-      showEntryById(choice.dataset.wblpChoose);
+      showEntryById(choice.dataset.wblpChoose, m.opener, false, chosenAlias);
       return;
     }
     const inner = closestFromTarget(ev.target, '[data-wblp-inner]');
@@ -3552,7 +4064,7 @@ function ensureModal() {
   });
   document.body.append(overlay);
   Object.assign(m, { overlay, dialog, kickerEl, backBtn, rawToggleBtn, tabs, closeBtn,
-    titleEl, subtitleEl, bodyEl, footer, footLeftEl, footRightEl });
+    titleEl, subtitleEl, scopeBar, scopeNoteEl, scopeToggleBtn, bodyEl, footer, footLeftEl, footRightEl });
   applyRootAttributes();
 }
 
@@ -3580,6 +4092,9 @@ function closeModal() {
   m.historyStack = [];
   m.chooser = null;
   m.currentEntryId = null;
+  m.focusAlias = '';
+  m.showingFullEntry = false;
+  m.activeSlice = null;
   m.vpCleanup?.();
   m.overlay.hidden = true;
   m.bodyEl.replaceChildren();
@@ -3589,10 +4104,20 @@ function closeModal() {
 }
 /* ---------- 安全富文本排版 + 弹窗内关联词互跳 ---------- */
 
-function appendInlineWithLinks(parent, text, currentEntryId) {
+function appendInlineWithLinks(parent, text, currentEntryId, linkContext = null) {
   const settings = getSettings();
   const trie = (settings.enableInnerLinks && state.db.trie && currentEntryId) ? state.db.trie : null;
-  const excludeSet = currentEntryId ? new Set([currentEntryId]) : null;
+  const allowSiblings = Boolean(linkContext && linkContext.allowSameEntrySiblings);
+  const selfTokens = (linkContext && linkContext.selfTokens) || null;
+  const excludeSet = (!allowSiblings && currentEntryId) ? new Set([currentEntryId]) : null;
+
+  const isSelfSliceAlias = alias => {
+    if (!allowSiblings || !currentEntryId) return false;
+    const ids = state.db.aliasIndex.get(alias) || [];
+    if (!ids.length || ids.some(id => id !== currentEntryId)) return false;
+    if (!selfTokens) return false;
+    return selfTokens.has(trimQuotes(alias).replace(/\s+/g, '').toLowerCase());
+  };
 
   const appendPlainWithInnerLinks = segment => {
     if (!segment) return;
@@ -3607,6 +4132,7 @@ function appendInlineWithLinks(parent, text, currentEntryId) {
     }
     let pos = 0;
     for (const h of hits) {
+      if (isSelfSliceAlias(h.alias)) continue;
       if (h.start > pos) {
         parent.appendChild(document.createTextNode(segment.slice(pos, h.start)));
       }
@@ -3646,7 +4172,7 @@ function appendInlineWithLinks(parent, text, currentEntryId) {
   if (last < src.length) appendPlainWithInnerLinks(src.slice(last));
 }
 
-function renderRichLoreText(container, text, currentEntryId) {
+function renderRichLoreText(container, text, currentEntryId, linkContext = null) {
   container.textContent = '';
   const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
   let list = null;
@@ -3692,7 +4218,7 @@ function renderRichLoreText(container, text, currentEntryId) {
       closeList();
       const level = Math.min(6, heading[1].length + 2);
       const h = document.createElement(`h${level}`);
-      appendInlineWithLinks(h, heading[2], currentEntryId);
+      appendInlineWithLinks(h, heading[2], currentEntryId, linkContext);
       container.appendChild(h);
       continue;
     }
@@ -3702,7 +4228,7 @@ function renderRichLoreText(container, text, currentEntryId) {
       closeList();
       const div = document.createElement('div');
       div.className = 'wblp-section';
-      appendInlineWithLinks(div, section[0], currentEntryId);
+      appendInlineWithLinks(div, section[0], currentEntryId, linkContext);
       container.appendChild(div);
       continue;
     }
@@ -3720,7 +4246,7 @@ function renderRichLoreText(container, text, currentEntryId) {
         container.appendChild(list);
       }
       const li = document.createElement('li');
-      appendInlineWithLinks(li, ulMatch[1], currentEntryId);
+      appendInlineWithLinks(li, ulMatch[1], currentEntryId, linkContext);
       list.appendChild(li);
       continue;
     }
@@ -3732,7 +4258,7 @@ function renderRichLoreText(container, text, currentEntryId) {
         container.appendChild(list);
       }
       const li = document.createElement('li');
-      appendInlineWithLinks(li, olMatch[1], currentEntryId);
+      appendInlineWithLinks(li, olMatch[1], currentEntryId, linkContext);
       list.appendChild(li);
       continue;
     }
@@ -3741,14 +4267,14 @@ function renderRichLoreText(container, text, currentEntryId) {
     if (quote) {
       closeList();
       const q = document.createElement('blockquote');
-      appendInlineWithLinks(q, quote[1], currentEntryId);
+      appendInlineWithLinks(q, quote[1], currentEntryId, linkContext);
       container.appendChild(q);
       continue;
     }
 
     closeList();
     const p = document.createElement('p');
-    appendInlineWithLinks(p, trimmed, currentEntryId);
+    appendInlineWithLinks(p, trimmed, currentEntryId, linkContext);
     container.appendChild(p);
   }
 
@@ -3759,6 +4285,72 @@ function renderRichLoreText(container, text, currentEntryId) {
     empty.textContent = '该条目暂无正文内容。';
     container.appendChild(empty);
   }
+}
+
+function highlightAndScrollToAlias(container, alias, preferredHeading = '') {
+  const needle = trimQuotes(String(alias || '').trim());
+  if (!container || !needle) return false;
+  const lowerNeedle = needle.toLowerCase();
+  const lowerPref = String(preferredHeading || '').trim().toLowerCase();
+
+  const findInRoot = root => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest('.wblp-whole-title, pre, code')) continue;
+      const idx = (node.nodeValue || '').toLowerCase().indexOf(lowerNeedle);
+      if (idx !== -1) return { node, idx };
+    }
+    return null;
+  };
+
+  let hit = null;
+  if (lowerPref) {
+    for (const blockEl of container.querySelectorAll('h3, h4, h5, h6, .wblp-section, li, p')) {
+      if ((blockEl.textContent || '').toLowerCase().includes(lowerPref)) {
+        hit = findInRoot(blockEl);
+        if (hit) break;
+      }
+    }
+  }
+  if (!hit) hit = findInRoot(container);
+  if (!hit) return false;
+
+  const targetNode = hit.idx > 0 ? hit.node.splitText(hit.idx) : hit.node;
+  if (targetNode.nodeValue.length > needle.length) {
+    targetNode.splitText(needle.length);
+  }
+  const mark = document.createElement('mark');
+  mark.className = 'wblp-focus-hit';
+  targetNode.parentNode.replaceChild(mark, targetNode);
+  mark.appendChild(targetNode);
+
+  // 仅滚动弹窗内部容器，避免在 iOS Safari 下带动底层酒馆聊天页面位移
+  const cRect = container.getBoundingClientRect();
+  const mRect = mark.getBoundingClientRect();
+  if (cRect.height > 0) {
+    const offset = (mRect.top - cRect.top) + container.scrollTop - Math.min(72, cRect.height * 0.22);
+    container.scrollTop = Math.max(0, Math.round(offset));
+  }
+  return true;
+}
+
+function buildSelfSliceTokens(focusAlias, slice) {
+  const set = new Set();
+  const add = raw => {
+    const s = trimQuotes(String(raw || '').trim()).replace(/\s+/g, '').toLowerCase();
+    if (s) set.add(s);
+  };
+  add(focusAlias);
+  if (slice) {
+    add(slice.shortTitle);
+    add(slice.subTitle);
+    for (const m of String(slice.subTitle || '').matchAll(/[「『“"（(]([^」』”"）)\n]{1,24})[」』”"）)]/g)) {
+      add(m[1]);
+    }
+  }
+  return set;
 }
 
 function renderCurrentEntryBody() {
@@ -3788,14 +4380,94 @@ function renderCurrentEntryBody() {
     m.rawToggleBtn.hidden = true;
   }
 
-  if (m.showingRaw) m.bodyEl.replaceChildren(ui('pre', 'wblp-codeblock', probeClean.rawText));
-  else if (!prepared.text && probeClean.hasCleanedDiff) {
+  const slice = (settings.focusSubEntries && m.focusAlias)
+    ? extractSubEntrySlice(probeClean.text, m.focusAlias, entry.title, {
+        entryDisplay: entry.display,
+        entryFullName: entry.fullName,
+        honorificSuffixes: splitWordList(settings.honorificSuffixes),
+      })
+    : { matched: false, sliceText: '', subTitle: '', shortTitle: '' };
+  m.activeSlice = slice;
+
+  const isFocusedView = Boolean(slice.matched && !m.showingFullEntry && !m.showingRaw);
+  const allOtherNames = [...new Set([...entry.parts.slice(1), ...entry.aliases, ...entry.derivedAliases])]
+    .filter(n => n && n !== entry.title);
+
+  if (isFocusedView) {
+    m.titleEl.textContent = slice.subTitle;
+    m.kickerEl.textContent = `摘自：${entry.title} · ${formatBookDisplayName(entry.bookName)}`;
+    const selfSet = buildSelfSliceTokens(m.focusAlias, slice);
+    const localNames = allOtherNames
+      .filter(n => !selfSet.has(trimQuotes(n).replace(/\s+/g, '').toLowerCase()) && slice.sliceText.includes(n))
+      .slice(0, 6);
+    if (localNames.length) {
+      m.subtitleEl.textContent = `本节关联词：${localNames.join(' / ')}`;
+      m.subtitleEl.hidden = false;
+    } else {
+      m.subtitleEl.textContent = '';
+      m.subtitleEl.hidden = true;
+    }
+  } else {
+    m.titleEl.textContent = entry.title;
+    const kickerParts = [formatBookDisplayName(entry.bookName)];
+    if (entry.category) kickerParts.push(entry.category);
+    kickerParts.push(entry.strategyType === 'constant' ? '常驻设定' : '触发词条');
+    m.kickerEl.textContent = kickerParts.join(' · ');
+    const topNames = allOtherNames.slice(0, 8);
+    if (topNames.length) {
+      m.subtitleEl.textContent = `关联词：${topNames.join(' / ')}`;
+      m.subtitleEl.hidden = false;
+    } else {
+      m.subtitleEl.textContent = '';
+      m.subtitleEl.hidden = true;
+    }
+  }
+
+  if (m.scopeBar) {
+    if (slice.matched && !m.showingRaw) {
+      m.scopeBar.hidden = false;
+      m.scopeToggleBtn.hidden = false;
+      if (!m.showingFullEntry) {
+        m.scopeNoteEl.textContent = `仅显示「${slice.shortTitle}」相关设定（合集：${entry.title}）`;
+        m.scopeToggleBtn.textContent = '查看合集全篇';
+      } else {
+        m.scopeNoteEl.textContent = `正在显示《${entry.title}》完整合集`;
+        m.scopeToggleBtn.textContent = `只看「${slice.shortTitle}」`;
+      }
+    } else {
+      m.scopeBar.hidden = true;
+      m.scopeToggleBtn.hidden = true;
+    }
+  }
+
+  if (m.showingRaw) {
+    m.bodyEl.replaceChildren(ui('pre', 'wblp-codeblock', probeClean.rawText));
+  } else if (isFocusedView) {
+    renderRichLoreText(m.bodyEl, slice.sliceText, entry.id, {
+      allowSameEntrySiblings: true,
+      selfTokens: buildSelfSliceTokens(m.focusAlias, slice),
+    });
+  } else if (!prepared.text && probeClean.hasCleanedDiff) {
     m.bodyEl.replaceChildren(block('wblp-empty', '净读已隐藏脚本和注释。可切换到原文查看。'));
-  } else renderRichLoreText(m.bodyEl, prepared.text, entry.id);
+  } else {
+    renderRichLoreText(m.bodyEl, prepared.text, entry.id);
+  }
+
+  const currentHeading = m.titleEl.textContent || entry.title;
   if (m.titleEl.scrollWidth > m.titleEl.clientWidth) {
-    m.bodyEl.prepend(ui('h3', 'wblp-whole-title', entry.title));
+    m.bodyEl.prepend(ui('h3', 'wblp-whole-title', currentHeading));
   }
   m.bodyEl.scrollTop = 0;
+
+  // 若在合集全篇模式或未分段散文合集中打开了具体子词条，自动高亮并滚至对应角色位置
+  if (!m.showingRaw && !isFocusedView && m.focusAlias) {
+    const normFocus = trimQuotes(m.focusAlias).replace(/\s+/g, '').toLowerCase();
+    const normTitle = trimQuotes(entry.title).replace(/\s+/g, '').toLowerCase();
+    const normDisplay = trimQuotes(entry.display).replace(/\s+/g, '').toLowerCase();
+    if (normFocus && normFocus !== normTitle && normFocus !== normDisplay) {
+      highlightAndScrollToAlias(m.bodyEl, m.focusAlias, slice.subTitle);
+    }
+  }
 }
 
 function formatBookDisplayName(bookName) {
@@ -3809,7 +4481,7 @@ function formatBookDisplayName(bookName) {
   return raw;
 }
 
-function showEntryById(entryId, opener, pushCurrentToHistory = false) {
+function showEntryById(entryId, opener, pushCurrentToHistory = false, clickedAlias = '') {
   const entry = state.db.entryMap.get(entryId);
   if (!entry) return;
 
@@ -3820,26 +4492,11 @@ function showEntryById(entryId, opener, pushCurrentToHistory = false) {
   m.viewMode = 'entry';
   m.currentEntryId = entryId;
   m.showingRaw = false;
-
-  const kickerParts = [formatBookDisplayName(entry.bookName)];
-  if (entry.category) kickerParts.push(entry.category);
-  kickerParts.push(entry.strategyType === 'constant' ? '常驻设定' : '触发词条');
-  m.kickerEl.textContent = kickerParts.join(' · ');
+  m.focusAlias = String(clickedAlias || '').trim();
+  m.showingFullEntry = false;
   m.kickerEl.title = entry.bookName || '';
 
   updateHeader();
-  m.titleEl.textContent = entry.title;
-
-  const otherNames = [...new Set([...entry.parts.slice(1), ...entry.aliases, ...entry.derivedAliases])]
-    .filter(n => n && n !== entry.title)
-    .slice(0, 8);
-  if (otherNames.length) {
-    m.subtitleEl.textContent = `关联词：${otherNames.join(' / ')}`;
-    m.subtitleEl.hidden = false;
-  } else {
-    m.subtitleEl.textContent = '';
-    m.subtitleEl.hidden = true;
-  }
 
   m.footLeftEl.textContent = formatBookDisplayName(entry.bookName);
   m.footLeftEl.title = entry.bookName;
@@ -3855,6 +4512,9 @@ function openChooserModal(alias, candidateIds, opener) {
   const m = state.modal;
   m.viewMode = 'chooser';
   m.currentEntryId = null;
+  m.focusAlias = '';
+  m.showingFullEntry = false;
+  m.activeSlice = null;
   m.chooser = { alias, candidateIds };
   updateHeader();
 
@@ -3902,7 +4562,18 @@ function openChooserModal(alias, candidateIds, opener) {
 function activateAlias(alias, opener, fromEntryId = null) {
   const trimmed = String(alias || '').trim();
   if (!trimmed) return;
-  let candidates = (state.db.aliasIndex.get(trimmed) || []).filter(id => id !== fromEntryId);
+  const allIds = state.db.aliasIndex.get(trimmed) || [];
+  let candidates = allIds.filter(id => id !== fromEntryId);
+  // 若当前正在阅读合集条目的某个单角色切片，允许点击同一合集内的其他角色直接切换至对方切片
+  if (!candidates.length && fromEntryId && allIds.includes(fromEntryId)) {
+    const m = state.modal;
+    if (m.viewMode === 'entry' && m.currentEntryId === fromEntryId && m.activeSlice?.matched && !m.showingFullEntry) {
+      const selfSet = buildSelfSliceTokens(m.focusAlias, m.activeSlice);
+      if (!selfSet.has(trimQuotes(trimmed).replace(/\s+/g, '').toLowerCase())) {
+        candidates = [fromEntryId];
+      }
+    }
+  }
   if (!candidates.length) return;
 
   // 若有多个候选，优先精确匹配显示标题的条目
@@ -3915,7 +4586,7 @@ function activateAlias(alias, opener, fromEntryId = null) {
   }
 
   if (candidates.length === 1) {
-    showEntryById(candidates[0], opener, state.modal.isOpen);
+    showEntryById(candidates[0], opener, state.modal.isOpen, trimmed);
   } else {
     if (state.modal.isOpen) rememberView();
     openChooserModal(trimmed, candidates, opener);
@@ -4721,7 +5392,9 @@ function readerChoices() {
   return prefGroup('quill', '阅读外观', themes,
     segments('underlineStyle', '正文标注', { dotted: '虚线', solid: '细实线', pill: '胶囊' }),
     segments('fontSize', '正文字号', { normal: '标准', large: '偏大' }),
-    block('wblp-check-grid', flag('cleanPromptNoise', '净读隐藏脚本块', 'view'),
+    block('wblp-check-grid',
+      flag('focusSubEntries', '合集条目聚焦单人', 'view'),
+      flag('cleanPromptNoise', '净读隐藏脚本块', 'view'),
       flag('enableInnerLinks', '弹窗内关联词互跳', 'view')));
 }
 

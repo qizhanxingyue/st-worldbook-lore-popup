@@ -9,7 +9,7 @@
  */
 
 export const EXTENSION_ID = 'st-worldbook-lore-popup';
-export const EXTENSION_VERSION = '1.2.0';
+export const EXTENSION_VERSION = '1.2.1';
 
 export const MASCOT_NAMES = Object.freeze([
   '星卷法师', '银盾骑士', '森语精灵', '赤狐巫女', '观星学者', '幻彩药师',
@@ -33,6 +33,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   fontSize: 'normal',        // 'normal' | 'large'
   cleanPromptNoise: true,
   enableInnerLinks: true,
+  focusSubEntries: true,
   mascotId: 1,
   mascotRandom: false,
   orbEnabled: true,
@@ -150,6 +151,9 @@ export function mergeSettings(raw) {
   return {
     ...DEFAULT_SETTINGS,
     ...src,
+    cleanPromptNoise: flag('cleanPromptNoise'),
+    enableInnerLinks: flag('enableInnerLinks'),
+    focusSubEntries: flag('focusSubEntries'),
     mascotId: Number.isInteger(src.mascotId) && src.mascotId >= 1 && src.mascotId <= MASCOT_COUNT
       ? src.mascotId : DEFAULT_SETTINGS.mascotId,
     mascotRandom: flag('mascotRandom'),
@@ -958,6 +962,452 @@ export function prepareEntryContent(rawContent, options = {}) {
     rawText: rawTrimmed,
     hasCleanedDiff: cleaned !== rawTrimmed,
   };
+}
+
+/* ==================== 合集条目零 AI 单角色 / 单子项精准切片引擎 ==================== */
+
+const ATTRIBUTE_FIELD_NAMES = new Set([
+  '性别', '年龄', '身高', '体重', '生日', '生辰', '种族', '血统', '出身', '籍贯',
+  '身份', '职业', '职务', '职位', '定位', '头衔', '称号', '别名', '外号',
+  '所属', '阵营', '势力', '组织', '部门', '派系', '等级', '阶位', '序列', '境界', '实力',
+  '外貌', '外貌特征', '容貌', '长相', '体型', '身材', '发色', '瞳色',
+  '装束', '衣装', '衣着', '穿搭', '服饰', '穿着', '打扮', '常态装束',
+  '性格', '性格特点', '性格特征', '脾气', '作风', '行事风格', '属性', '萌点',
+  '武器', '装备', '佩剑', '法宝', '持有物', '随身物品', '道具', '装备与持有物', '相关物品',
+  '能力', '能力与专长', '技能', '天赋', '专长', '魔法', '术式', '功法', '神通', '特长', '战斗方式',
+  '背景', '背景故事', '背景经历', '历史经历', '经历', '生平', '过去', '往事', '简介', '概述', '基本档案',
+  '关系', '人际关系', '人物关系', '羁绊', '亲属', '同伴', '盟友', '敌对', '态度', '对玩家态度',
+  '喜好', '喜欢', '爱好', '厌恶', '讨厌', '畏惧', '弱点', '缺点', '秘密', '隐患', '目标', '愿望', '动机',
+  '台词', '代表台词', '口头禅', '口癖', '语气', '语调', '说话方式', '言谈举止', '习惯', '习惯细节',
+  '位置', '地理位置', '所在位置', '地形', '地貌', '气候', '环境', '地理环境', '建筑', '地标', '代表街区',
+  '缓冲区', '特产', '资源', '人口', '驻军', '防务', '统治者', '领主', '首领', '领袖', '总部', '据点', '下辖', '宗旨',
+  '规则', '运作规则', '特性', '特征', '效果', '副作用', '材质', '产地', '危险度', '警戒度', '习性',
+  '备注', '补充', '补充记录', '注意事项', '注', '说明', '其他', '轶事', '轶事与细节',
+]);
+
+const ATTRIBUTE_FIELD_EN_RE = /^(?:age|gender|sex|height|weight|race|role|class|title|aliases?|affiliation|appearance|outfit|clothing|personality|weapons?|equipment|abilities|skills|background|history|relationships?|likes|dislikes|weakness|secrets?|quotes?|speech|tone|location|terrain|climate|notes?|trivia|overview|description|profile)$/i;
+const NAME_STARTER_LABEL_RE = /^(?:姓名|全名|本名|真名|名字|名称|角色名?|人物名?|代号|称呼|name|fullname)$/i;
+
+function normalizeSubjectToken(str) {
+  return trimQuotes(String(str || '').replace(/\*\*|`/g, '').trim())
+    .replace(/\s+/g, '')
+    .toLowerCase();
+}
+
+function normalizeWholeTitleToken(str) {
+  return normalizeSubjectToken(str).replace(/[&＆与和、·]/g, '&');
+}
+
+function cleanFieldLabel(raw) {
+  return trimQuotes(
+    String(raw || '')
+      .replace(/\*\*|`/g, '')
+      .replace(/^\s*(?:[-*•]|\d+[.、)])\s*/, '')
+      .replace(/[:：]\s*$/, '')
+      .trim()
+  ).replace(/\s+/g, '');
+}
+
+function isAttributeFieldLabel(raw) {
+  const clean = cleanFieldLabel(raw);
+  if (!clean) return false;
+  return ATTRIBUTE_FIELD_NAMES.has(clean) || ATTRIBUTE_FIELD_EN_RE.test(clean);
+}
+
+function isNameStarterLabel(raw) {
+  const clean = cleanFieldLabel(raw);
+  return Boolean(clean) && NAME_STARTER_LABEL_RE.test(clean);
+}
+
+function trimPairedOuterQuotes(str) {
+  let s = String(str || '').trim();
+  const pairs = [
+    ['「', '」'], ['『', '』'], ['【', '】'], ['〖', '〗'], ['《', '》'],
+    ['“', '”'], ['（', '）'], ['(', ')'], ['[', ']'], ['"', '"'], ["'", "'"],
+  ];
+  let changed = true;
+  while (changed && s.length >= 2) {
+    changed = false;
+    for (const [open, close] of pairs) {
+      if (s.startsWith(open) && s.endsWith(close)) {
+        const inner = s.slice(open.length, s.length - close.length);
+        if (open === close || !inner.includes(close)) {
+          s = inner.trim();
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+  return s;
+}
+
+function matchSubjectHeader(rawHeader, targetNorms, allowParenAlias = false) {
+  const stripped = String(rawHeader || '')
+    .replace(/\*\*|`/g, '')
+    .replace(/^\s*\(?[0-9一二三四五六七八九十百]+\)?[.、)）]\s*/, '')
+    .replace(/[:：]\s*$/, '')
+    .trim();
+  if (!stripped || isAttributeFieldLabel(stripped) || isNameStarterLabel(stripped)) {
+    return { matched: false };
+  }
+
+  const parsed = parseEntryTitle(stripped);
+  const base = (parsed.display || stripped).trim();
+  if (!base || isAttributeFieldLabel(base) || isNameStarterLabel(base)) {
+    return { matched: false };
+  }
+
+  const primarySet = new Set();
+  const parenSet = new Set();
+
+  // 提取「嫉妒」、『贪婪』、“愚者”等角色称号/代号作为一级主体标识
+  for (const m of base.matchAll(/[「『“"]([^」』”"\n]{1,24})[」』”"]/g)) {
+    for (const part of m[1].split(/[\/｜|、,，]/)) {
+      const tok = normalizeSubjectToken(part);
+      if (tok) primarySet.add(tok);
+    }
+  }
+
+  // 提取（棘茶龙娘）、(玛门) 等圆括号补充信息作为二级括号标识
+  for (const m of base.matchAll(/[（(]([^）)\n]{1,28})[）)]/g)) {
+    for (const part of m[1].split(/[\/｜|、,，]/)) {
+      const tok = normalizeSubjectToken(part);
+      if (tok) parenSet.add(tok);
+    }
+  }
+
+  const core = base
+    .replace(/[「『“"][^」』”"\n]{1,24}[」』”"]/g, ' ')
+    .replace(/[（(][^）)\n]{1,28}[）)]/g, ' ')
+    .trim();
+
+  const coreParts = (core || base).split(/\s*[\/｜|]\s*/).map(s => s.trim()).filter(Boolean);
+  for (const part of coreParts) {
+    const tok = normalizeSubjectToken(part);
+    if (tok) primarySet.add(tok);
+    if (part.includes('·')) {
+      const segs = part.split('·').map(s => s.trim()).filter(Boolean);
+      if (segs.length >= 2) {
+        if (/^(?:npc|人物|角色|配角|女主|男主|明细|档案)$/i.test(segs[0])) {
+          const tail = normalizeSubjectToken(segs[segs.length - 1]);
+          if (tail) primarySet.add(tail);
+        } else {
+          const lead = normalizeSubjectToken(segs[0]);
+          if (lead) primarySet.add(lead);
+        }
+      }
+    }
+  }
+
+  const subTitle = trimPairedOuterQuotes(base) || base;
+  const shortTitle = trimPairedOuterQuotes(coreParts[0] || subTitle) || subTitle;
+
+  if (targetNorms.some(t => primarySet.has(t))) {
+    return { matched: true, priority: 1, subTitle, shortTitle };
+  }
+  if (allowParenAlias && targetNorms.some(t => parenSet.has(t))) {
+    return { matched: true, priority: 2, subTitle, shortTitle };
+  }
+  return { matched: false };
+}
+
+/**
+ * 从多角色/多地点合集条目（如《魔王&七魔将》《魔界地理》）中零 AI 精准切出当前点击角色的专属片段。
+ * 若条目是单角色条目、点击的就是合集总标题，或正文是无法安全切分的纯连贯散文，则返回 { matched: false } 交由全篇高亮定位兜底。
+ */
+export function extractSubEntrySlice(cleanedText, targetAlias, entryTitle = '', options = {}) {
+  const noMatch = { matched: false, sliceText: '', subTitle: '', shortTitle: '' };
+  const body = String(cleanedText || '').replace(/\r\n?/g, '\n').trim();
+  const rawAlias = trimQuotes(String(targetAlias || '').trim());
+  if (!body || !rawAlias) return noMatch;
+
+  const targetNorm = normalizeSubjectToken(rawAlias);
+  if (!targetNorm) return noMatch;
+
+  const targetNorms = [targetNorm];
+  const honorifics = Array.isArray(options.honorificSuffixes) ? options.honorificSuffixes : [];
+  for (const sfx of honorifics) {
+    const cleanSfx = normalizeSubjectToken(sfx);
+    if (cleanSfx && targetNorm.length > cleanSfx.length && targetNorm.endsWith(cleanSfx)) {
+      targetNorms.push(targetNorm.slice(0, -cleanSfx.length));
+    }
+  }
+
+  // 若点击词本身就等于该条目的总标题（如直接点击“魔王&七魔将”或“魔界地理”），展示完整合集
+  const wholeTitles = [entryTitle, options.entryDisplay, options.entryFullName]
+    .map(t => String(t || '').trim())
+    .filter(Boolean);
+  const wholeNorms = new Set(wholeTitles.map(normalizeWholeTitleToken).filter(Boolean));
+  for (const wt of wholeTitles) {
+    const parsed = parseEntryTitle(wt);
+    if (parsed.display) wholeNorms.add(normalizeWholeTitleToken(parsed.display));
+  }
+  if (wholeNorms.has(normalizeWholeTitleToken(rawAlias))) {
+    return noMatch;
+  }
+
+  const isWholeBanner = candidate => wholeNorms.has(normalizeWholeTitleToken(candidate));
+
+  const lines = body.split('\n');
+  const meta = [];
+  let inFence = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+
+    if (trimmed.startsWith('```')) {
+      inFence = !inFence;
+      meta.push({ raw, trimmed, fenced: true, empty: false });
+      continue;
+    }
+    if (inFence) {
+      meta.push({ raw, trimmed, fenced: true, empty: false });
+      continue;
+    }
+    if (!trimmed) {
+      meta.push({ raw, trimmed: '', fenced: false, empty: true });
+      continue;
+    }
+
+    const info = {
+      raw,
+      trimmed,
+      fenced: false,
+      empty: false,
+      isHr: /^(?:-{3,}|[═=]{3,})$/.test(trimmed),
+      mdHeading: null,      // { level, head } (rank = level 1..6)
+      bracketHeading: null, // { head }         (rank = 7)
+      colonHeading: null,   // { head }         (rank = 8)
+      listItem: null,       // { indent, rest, entityHead, isAttrBullet, nameValue }
+      nameRecord: null,     // { nameValue }
+    };
+
+    if (!info.isHr) {
+      const md = /^(#{1,6})\s+(.+)$/.exec(trimmed);
+      if (md) {
+        const head = md[2].trim();
+        if (!isAttributeFieldLabel(head) && !isNameStarterLabel(head)) {
+          info.mdHeading = { level: md[1].length, head };
+        }
+      }
+
+      if (!info.mdHeading) {
+        const br = /^(?:【([^】]{1,30})】|〖([^〗]{1,30})〗|\[([^\]\n]{1,28})\])$/.exec(trimmed);
+        if (br) {
+          const head = (br[1] || br[2] || br[3] || '').trim();
+          if (!isAttributeFieldLabel(head) && !isNameStarterLabel(head)) {
+            info.bracketHeading = { head };
+          }
+        }
+      }
+
+      if (!info.mdHeading && !info.bracketHeading) {
+        const li = /^(\s*)(?:[-*•]|\d+[.、)])\s+(.+)$/.exec(raw);
+        if (li) {
+          const indent = li[1].replace(/\t/g, '  ').length;
+          const rest = li[2].trim();
+          let entityHead = null;
+          let isAttrBullet = false;
+          let nameValue = null;
+
+          const nameStarter = /^\*{0,2}(?:姓名|全名|本名|真名|名字|名称|角色名?|人物名?|代号|称呼|name|fullname)\*{0,2}\s*[:：]\s*(.+)$/i.exec(rest);
+          if (nameStarter) {
+            nameValue = nameStarter[1].split(/[；;，,\n]/)[0].trim();
+            isAttrBullet = true;
+          } else {
+            const attrCheck = /^\*{0,2}([^*:：\n]{1,16})\*{0,2}\s*[:：]/.exec(rest);
+            if (attrCheck && isAttributeFieldLabel(attrCheck[1])) {
+              isAttrBullet = true;
+            }
+          }
+
+          if (!isAttrBullet) {
+            const kv = /^(\*\*[^*\n]{1,30}\*\*|[^:：。！？\n]{1,30}?)\s*(?:[:：]|\s+[—\-]{1,2}\s+)\s*(.+)$/.exec(rest);
+            if (kv) {
+              const candidate = kv[1].trim();
+              if (!isAttributeFieldLabel(candidate) && !isNameStarterLabel(candidate)) {
+                entityHead = candidate;
+              }
+            } else {
+              const boldLead = /^\*\*([^*\n]{1,30})\*\*(?:\s+.+)?$/.exec(rest);
+              if (boldLead && !isAttributeFieldLabel(boldLead[1]) && !isNameStarterLabel(boldLead[1])) {
+                entityHead = boldLead[1].trim();
+              }
+            }
+          }
+
+          info.listItem = { indent, rest, entityHead, isAttrBullet, nameValue };
+          if (nameValue) info.nameRecord = { nameValue };
+        } else if (!trimmed.startsWith('>')) {
+          const plainName = /^\*{0,2}(?:姓名|全名|本名|真名|名字|名称|角色名?|人物名?|代号|称呼|name|fullname)\*{0,2}\s*[:：]\s*(.+)$/i.exec(trimmed);
+          if (plainName) {
+            info.nameRecord = { nameValue: plainName[1].split(/[；;，,\n]/)[0].trim() };
+          } else {
+            const col = /^(\*\*[^*\n]{1,28}\*\*|[^:：。！？，；\n]{1,26})[:：]$/.exec(trimmed) ||
+              /^\*\*([^*\n]{1,28})\*\*$/.exec(trimmed);
+            if (col) {
+              const head = col[1].trim();
+              if (!isAttributeFieldLabel(head) && !isNameStarterLabel(head)) {
+                info.colonHeading = { head };
+              }
+            }
+          }
+        }
+      }
+    }
+
+    meta.push(info);
+  }
+
+  const lineRank = idx => {
+    const m = meta[idx];
+    if (!m || m.fenced || m.empty) return 99;
+    if (m.isHr) return 0;
+    if (m.mdHeading) return m.mdHeading.level; // 1..6
+    if (m.bracketHeading) return 7;
+    if (m.colonHeading) return 8;
+    return 99;
+  };
+
+  const finalizeSlice = (startIdx, endIdx, matchObj) => {
+    let s = startIdx;
+    let e = endIdx;
+    while (s < e && meta[s].empty) s++;
+    while (e > s && meta[e - 1].empty) e--;
+    if (e <= s) return null;
+    const sliceText = lines.slice(s, e).join('\n').trim();
+    if (!sliceText) return null;
+    // 必须确实排除了至少 20 个字符的其他兄弟设定内容，防止单角色条目被无意义套上“查看全篇”条
+    if (body.length - sliceText.length < 20) return null;
+    return {
+      matched: true,
+      sliceText,
+      subTitle: matchObj.subTitle || rawAlias,
+      shortTitle: matchObj.shortTitle || matchObj.subTitle || rawAlias,
+    };
+  };
+
+  const pickBestSection = (candidates, rankFn) => {
+    if (!candidates.length) return null;
+    let best = null;
+    for (const cand of candidates) {
+      if (isWholeBanner(cand.head)) continue;
+      const m = matchSubjectHeader(cand.head, targetNorms, true);
+      if (!m.matched) continue;
+      if (!best || m.priority < best.match.priority) {
+        best = { cand, match: m };
+        if (m.priority === 1) break;
+      }
+    }
+    if (!best) return null;
+    const start = best.cand.index;
+    const myRank = rankFn(best.cand);
+    let end = meta.length;
+    for (let k = start + 1; k < meta.length; k++) {
+      const r = lineRank(k);
+      if (r <= myRank) {
+        end = k;
+        break;
+      }
+    }
+    return finalizeSlice(start, end, best.match);
+  };
+
+  // 策略 A：Markdown 标题分节（# 维德 / ### 茶棘）
+  const mdCandidates = [];
+  for (let i = 0; i < meta.length; i++) {
+    if (meta[i].mdHeading) mdCandidates.push({ index: i, ...meta[i].mdHeading });
+  }
+  const mdHit = pickBestSection(mdCandidates, c => c.level);
+  if (mdHit) return mdHit;
+
+  // 策略 B：书名号/方括号分节（【何小满】 / 【周桂芬】）
+  const bracketCandidates = [];
+  for (let i = 0; i < meta.length; i++) {
+    if (meta[i].bracketHeading) bracketCandidates.push({ index: i, ...meta[i].bracketHeading });
+  }
+  const bracketHit = pickBestSection(bracketCandidates, () => 7);
+  if (bracketHit) return bracketHit;
+
+  // 策略 C：独立冒号/加粗小节头（如《魔界地理》中的 "迷途林:"、"人魔边境:"）
+  const colonCandidates = [];
+  for (let i = 0; i < meta.length; i++) {
+    if (meta[i].colonHeading) colonCandidates.push({ index: i, ...meta[i].colonHeading });
+  }
+  const colonHit = pickBestSection(colonCandidates, () => 8);
+  if (colonHit) return colonHit;
+
+  // 策略 D：列表角色块与词汇表项（如《魔王&七魔将》中的 "- 维德「嫉妒」：情报统领" + 多段外貌/性格，或 "- 金沙城(玛门): ..."）
+  const bulletEntities = [];
+  for (let i = 0; i < meta.length; i++) {
+    const li = meta[i].listItem;
+    if (li && li.entityHead && !isWholeBanner(li.entityHead)) {
+      bulletEntities.push({ index: i, indent: li.indent, head: li.entityHead });
+    }
+  }
+  if (bulletEntities.length >= 2) {
+    let bestBullet = null;
+    for (const b of bulletEntities) {
+      let end = meta.length;
+      for (let k = b.index + 1; k < meta.length; k++) {
+        const mk = meta[k];
+        if (mk.fenced || mk.empty) continue;
+        if (lineRank(k) <= 8) {
+          end = k;
+          break;
+        }
+        if (mk.listItem && mk.listItem.indent <= b.indent && !mk.listItem.isAttrBullet) {
+          end = k;
+          break;
+        }
+      }
+      let nonEmptyCount = 0;
+      for (let k = b.index; k < end; k++) {
+        if (!meta[k].empty) nonEmptyCount++;
+      }
+      // 单行词条（如 "- 金沙城(玛门): ..."）括号内往往是领主/归属注释而非别名，仅多行档案块开启括号别名匹配
+      const allowParen = nonEmptyCount >= 2;
+      const m = matchSubjectHeader(b.head, targetNorms, allowParen);
+      if (!m.matched) continue;
+      if (!bestBullet || m.priority < bestBullet.match.priority) {
+        bestBullet = { start: b.index, end, match: m };
+        if (m.priority === 1) break;
+      }
+    }
+    if (bestBullet) {
+      const hit = finalizeSlice(bestBullet.start, bestBullet.end, bestBullet.match);
+      if (hit) return hit;
+    }
+  }
+
+  // 策略 E：多组“姓名：XXX / 名称：XXX”连续档案块（兼容 --- 分隔或空行分隔）
+  const nameRecords = [];
+  for (let i = 0; i < meta.length; i++) {
+    if (meta[i].nameRecord && meta[i].nameRecord.nameValue) {
+      nameRecords.push({ index: i, head: meta[i].nameRecord.nameValue });
+    }
+  }
+  if (nameRecords.length >= 2) {
+    for (let r = 0; r < nameRecords.length; r++) {
+      const rec = nameRecords[r];
+      const m = matchSubjectHeader(rec.head, targetNorms, true);
+      if (!m.matched) continue;
+      const nextRecIndex = r + 1 < nameRecords.length ? nameRecords[r + 1].index : meta.length;
+      let end = nextRecIndex;
+      for (let k = rec.index + 1; k < nextRecIndex; k++) {
+        if (lineRank(k) <= 8) {
+          end = k;
+          break;
+        }
+      }
+      const hit = finalizeSlice(rec.index, end, m);
+      if (hit) return hit;
+    }
+  }
+
+  return noMatch;
 }
 
 /* ==================== 版本号比较与零 AI 世界观总结引擎 ==================== */

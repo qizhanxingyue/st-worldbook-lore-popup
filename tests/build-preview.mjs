@@ -100,6 +100,10 @@ function installMockHost(localVersion) {
           uid: 204, comment: '折角的便笺', key: ['便笺'], constant: false,
           content: '纸页背面只有两行字。\n\n> 天亮前，别忘了桌上的那壶茶。',
         },
+        '205': {
+          uid: 205, comment: '[人物] 夜航执事合集', key: ['维德', '玛门'], constant: false,
+          content: '- 维德「夜枭」：情报执事\n\n外貌: 银灰短发，肩头总停着一只报信渡鸦。\n\n性格: 沉稳寡言，掌管雾港暗线密信。\n\n- 玛门「金秤」：账房总管\n\n外貌: 金色短发，随身携带一枚旧算盘与怀表。\n\n性格: 笑面迎人，精通远洋航路贸易。',
+        },
       },
     },
     [chatBook]: {
@@ -432,7 +436,7 @@ ${read('style.css')}
         </div>
         <div class="mes" mesid="2" is_user="false">
           <div class="mes-author">叙事者</div>
-          <div class="mes_text"><p>茶棘从吧台上抬起头。她翻开那张折角的便笺，指着落款笑了。“罗兰？这里有两位罗兰，你找的是哪一位？”</p></div>
+          <div class="mes_text"><p>茶棘从吧台上抬起头。她翻开那张折角的便笺，指着落款笑了。“罗兰？这里有两位罗兰，你找的是哪一位？若是问航路账目，倒是可以顺便去见见维德或玛门。”</p></div>
         </div>
       </div>
     </main>
