@@ -817,10 +817,8 @@ function ensureModal() {
       closeModal();
       return;
     }
-    const target = ev.target;
-    if (!target || typeof target.closest !== 'function') return;
 
-    const chooseBtn = target.closest('[data-wblp-choose]');
+    const chooseBtn = closestFromTarget(ev.target, '[data-wblp-choose]');
     if (chooseBtn) {
       ev.preventDefault();
       const entryId = chooseBtn.getAttribute('data-wblp-choose');
@@ -828,7 +826,7 @@ function ensureModal() {
       return;
     }
 
-    const innerLink = target.closest('[data-wblp-inner]');
+    const innerLink = closestFromTarget(ev.target, '[data-wblp-inner]');
     if (innerLink) {
       ev.preventDefault();
       const alias = innerLink.getAttribute('data-wblp-inner');
@@ -1095,6 +1093,17 @@ function renderCurrentEntryBody() {
   m.bodyEl.scrollTop = 0;
 }
 
+function formatBookDisplayName(bookName) {
+  const raw = String(bookName || '').trim();
+  if (!raw) return '世界书档案';
+  // 精简酒馆自动生成的聊天世界书毫秒时间戳（如 "角色名 - 2026-12-20@10h17m35s601ms" -> "角色名（聊天书）"）
+  const cleaned = raw.replace(/\s*-\s*\d{4}-\d{1,2}-\d{1,2}@\d{1,2}h\s*\d{1,2}m\s*\d{1,2}s(?:\s*\d+ms)?$/i, '');
+  if (cleaned && cleaned !== raw) {
+    return `${cleaned}（聊天书）`;
+  }
+  return raw;
+}
+
 function showEntryById(entryId, opener, pushCurrentToHistory = false) {
   const entry = state.db.entryMap.get(entryId);
   if (!entry) return;
@@ -1109,10 +1118,11 @@ function showEntryById(entryId, opener, pushCurrentToHistory = false) {
   m.currentEntryId = entryId;
   m.showingRaw = false;
 
-  const kickerParts = [entry.bookName || '世界书档案'];
+  const kickerParts = [formatBookDisplayName(entry.bookName)];
   if (entry.category) kickerParts.push(entry.category);
   kickerParts.push(entry.strategyType === 'constant' ? '常驻设定' : '触发词条');
   m.kickerEl.textContent = kickerParts.join(' · ');
+  m.kickerEl.title = entry.bookName || '';
 
   m.backBtn.hidden = m.historyStack.length === 0;
   m.dirBtn.hidden = false;
@@ -1172,7 +1182,8 @@ function openChooserModal(alias, candidateIds, opener) {
 
     const metaSpan = document.createElement('span');
     metaSpan.className = 'wblp-choice-meta';
-    metaSpan.textContent = [entry.bookName, entry.category].filter(Boolean).join(' · ');
+    metaSpan.textContent = [formatBookDisplayName(entry.bookName), entry.category].filter(Boolean).join(' · ');
+    metaSpan.title = entry.bookName || '';
 
     btn.append(nameSpan, metaSpan);
     li.appendChild(btn);
@@ -1344,7 +1355,8 @@ function renderDirectoryView() {
       if (state.loadedBooks.length > 1) {
         const bookTag = document.createElement('span');
         bookTag.className = 'wblp-dir-tag';
-        bookTag.textContent = entry.bookName;
+        bookTag.textContent = formatBookDisplayName(entry.bookName);
+        bookTag.title = entry.bookName || '';
         titleRow.appendChild(bookTag);
       }
 
@@ -1691,11 +1703,15 @@ function trapModalFocus(ev) {
   }
 }
 
+function closestFromTarget(target, selector) {
+  if (!target) return null;
+  const el = target.nodeType === 1 ? target : target.parentElement;
+  return (el && typeof el.closest === 'function') ? el.closest(selector) : null;
+}
+
 function onDocumentClick(ev) {
   if (!state.running || state.modal.isOpen) return;
-  const target = ev.target;
-  if (!target || typeof target.closest !== 'function') return;
-  const link = target.closest('#chat [data-wblp-link]');
+  const link = closestFromTarget(ev.target, '#chat [data-wblp-link]');
   if (!link) return;
   ev.preventDefault();
   ev.stopPropagation();
@@ -1717,22 +1733,17 @@ function onDocumentKeydown(ev) {
       return;
     }
     if (ev.key === 'Enter' || ev.key === ' ') {
-      const target = ev.target;
-      if (target && typeof target.closest === 'function') {
-        const inner = target.closest('[data-wblp-inner]');
-        if (inner) {
-          ev.preventDefault();
-          activateAlias(inner.getAttribute('data-wblp-inner'), state.modal.opener, state.modal.currentEntryId);
-        }
+      const inner = closestFromTarget(ev.target, '[data-wblp-inner]');
+      if (inner) {
+        ev.preventDefault();
+        activateAlias(inner.getAttribute('data-wblp-inner'), state.modal.opener, state.modal.currentEntryId);
       }
     }
     return;
   }
 
   if (ev.key !== 'Enter' && ev.key !== ' ') return;
-  const target = ev.target;
-  if (!target || typeof target.closest !== 'function') return;
-  const link = target.closest('#chat [data-wblp-link]');
+  const link = closestFromTarget(ev.target, '#chat [data-wblp-link]');
   if (!link) return;
   ev.preventDefault();
   ev.stopPropagation();

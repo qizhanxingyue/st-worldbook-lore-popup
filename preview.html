@@ -352,6 +352,8 @@
 }
 
 #wblp-overlay .wblp-kicker {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -497,18 +499,20 @@
   color: var(--wblp-body-heading);
 }
 
-#wblp-overlay .wblp-body ul,
-#wblp-overlay .wblp-body ol {
+#wblp-overlay .wblp-body ul:not(.wblp-choices),
+#wblp-overlay .wblp-body ol:not(.wblp-choices) {
   margin: 0.25em 0 0.72em;
   padding-left: 1.3em;
 }
 
-#wblp-overlay .wblp-body li {
+#wblp-overlay .wblp-body ul:not(.wblp-choices) li,
+#wblp-overlay .wblp-body ol:not(.wblp-choices) li {
   margin: 0.18em 0;
   overflow-wrap: anywhere;
 }
 
-#wblp-overlay .wblp-body li::marker {
+#wblp-overlay .wblp-body ul:not(.wblp-choices) li::marker,
+#wblp-overlay .wblp-body ol:not(.wblp-choices) li::marker {
   color: var(--wblp-marker);
 }
 
@@ -568,7 +572,8 @@
 }
 
 /* ---------- 同名条目选择 & 档案目录管理列表 ---------- */
-#wblp-overlay .wblp-choices {
+#wblp-overlay .wblp-choices,
+#wblp-overlay .wblp-body ul.wblp-choices {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -577,19 +582,28 @@
   gap: 8px;
 }
 
+#wblp-overlay .wblp-choices > li {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 #wblp-overlay .wblp-choice-btn {
   width: 100%;
-  min-height: 44px;
+  min-height: 48px;
+  margin: 0;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+  padding: 11px 14px;
   border: 1px solid var(--wblp-card-border);
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--wblp-card-bg);
   color: inherit;
   font: inherit;
+  line-height: 1.45;
   text-align: left;
   cursor: pointer;
 }
@@ -600,14 +614,20 @@
 }
 
 #wblp-overlay .wblp-choice-name {
+  width: 100%;
   font-weight: 700;
+  font-size: 14.5px;
+  color: var(--wblp-body-heading);
   overflow-wrap: anywhere;
 }
 
 #wblp-overlay .wblp-choice-meta {
+  width: 100%;
   color: var(--wblp-body-muted);
   font-size: 12px;
-  white-space: nowrap;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* 目录顶部搜索与分类栏 */
@@ -737,11 +757,15 @@
 }
 
 #wblp-overlay .wblp-dir-tag {
+  max-width: 100%;
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--wblp-chip-bg);
   color: var(--wblp-body-muted);
   font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #wblp-overlay .wblp-dir-sub {
@@ -795,9 +819,20 @@
   font-size: 11.5px;
   line-height: 1.5;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 4px 12px;
+}
+
+#wblp-overlay .wblp-foot > span:first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+#wblp-overlay .wblp-foot > span:last-child {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 #wblp-overlay .wblp-body::-webkit-scrollbar {
@@ -897,10 +932,21 @@
     max-height: 80dvh;
   }
   #wblp-overlay .wblp-head {
-    padding: 12px 15px 10px;
+    padding: 12px 14px 10px;
+  }
+  #wblp-overlay .wblp-head-actions {
+    gap: 4px;
+  }
+  #wblp-overlay .wblp-action-btn {
+    height: 28px;
+    padding: 0 8px;
+    font-size: 11.5px;
   }
   #wblp-overlay .wblp-body {
-    padding: 14px 15px 16px;
+    padding: 14px 14px 16px;
+  }
+  #wblp-overlay .wblp-foot {
+    padding: 7px 14px;
   }
 }
 
@@ -1118,7 +1164,7 @@
  */
 
 const EXTENSION_ID = 'st-worldbook-lore-popup';
-const EXTENSION_VERSION = '1.0.0';
+const EXTENSION_VERSION = '1.0.1';
 
 const DEFAULT_SETTINGS = Object.freeze({
   enabled: true,
@@ -2588,10 +2634,8 @@ function ensureModal() {
       closeModal();
       return;
     }
-    const target = ev.target;
-    if (!target || typeof target.closest !== 'function') return;
 
-    const chooseBtn = target.closest('[data-wblp-choose]');
+    const chooseBtn = closestFromTarget(ev.target, '[data-wblp-choose]');
     if (chooseBtn) {
       ev.preventDefault();
       const entryId = chooseBtn.getAttribute('data-wblp-choose');
@@ -2599,7 +2643,7 @@ function ensureModal() {
       return;
     }
 
-    const innerLink = target.closest('[data-wblp-inner]');
+    const innerLink = closestFromTarget(ev.target, '[data-wblp-inner]');
     if (innerLink) {
       ev.preventDefault();
       const alias = innerLink.getAttribute('data-wblp-inner');
@@ -2866,6 +2910,17 @@ function renderCurrentEntryBody() {
   m.bodyEl.scrollTop = 0;
 }
 
+function formatBookDisplayName(bookName) {
+  const raw = String(bookName || '').trim();
+  if (!raw) return '世界书档案';
+  // 精简酒馆自动生成的聊天世界书毫秒时间戳（如 "角色名 - 2026-12-20@10h17m35s601ms" -> "角色名（聊天书）"）
+  const cleaned = raw.replace(/\s*-\s*\d{4}-\d{1,2}-\d{1,2}@\d{1,2}h\s*\d{1,2}m\s*\d{1,2}s(?:\s*\d+ms)?$/i, '');
+  if (cleaned && cleaned !== raw) {
+    return `${cleaned}（聊天书）`;
+  }
+  return raw;
+}
+
 function showEntryById(entryId, opener, pushCurrentToHistory = false) {
   const entry = state.db.entryMap.get(entryId);
   if (!entry) return;
@@ -2880,10 +2935,11 @@ function showEntryById(entryId, opener, pushCurrentToHistory = false) {
   m.currentEntryId = entryId;
   m.showingRaw = false;
 
-  const kickerParts = [entry.bookName || '世界书档案'];
+  const kickerParts = [formatBookDisplayName(entry.bookName)];
   if (entry.category) kickerParts.push(entry.category);
   kickerParts.push(entry.strategyType === 'constant' ? '常驻设定' : '触发词条');
   m.kickerEl.textContent = kickerParts.join(' · ');
+  m.kickerEl.title = entry.bookName || '';
 
   m.backBtn.hidden = m.historyStack.length === 0;
   m.dirBtn.hidden = false;
@@ -2943,7 +2999,8 @@ function openChooserModal(alias, candidateIds, opener) {
 
     const metaSpan = document.createElement('span');
     metaSpan.className = 'wblp-choice-meta';
-    metaSpan.textContent = [entry.bookName, entry.category].filter(Boolean).join(' · ');
+    metaSpan.textContent = [formatBookDisplayName(entry.bookName), entry.category].filter(Boolean).join(' · ');
+    metaSpan.title = entry.bookName || '';
 
     btn.append(nameSpan, metaSpan);
     li.appendChild(btn);
@@ -3115,7 +3172,8 @@ function renderDirectoryView() {
       if (state.loadedBooks.length > 1) {
         const bookTag = document.createElement('span');
         bookTag.className = 'wblp-dir-tag';
-        bookTag.textContent = entry.bookName;
+        bookTag.textContent = formatBookDisplayName(entry.bookName);
+        bookTag.title = entry.bookName || '';
         titleRow.appendChild(bookTag);
       }
 
@@ -3462,11 +3520,15 @@ function trapModalFocus(ev) {
   }
 }
 
+function closestFromTarget(target, selector) {
+  if (!target) return null;
+  const el = target.nodeType === 1 ? target : target.parentElement;
+  return (el && typeof el.closest === 'function') ? el.closest(selector) : null;
+}
+
 function onDocumentClick(ev) {
   if (!state.running || state.modal.isOpen) return;
-  const target = ev.target;
-  if (!target || typeof target.closest !== 'function') return;
-  const link = target.closest('#chat [data-wblp-link]');
+  const link = closestFromTarget(ev.target, '#chat [data-wblp-link]');
   if (!link) return;
   ev.preventDefault();
   ev.stopPropagation();
@@ -3488,22 +3550,17 @@ function onDocumentKeydown(ev) {
       return;
     }
     if (ev.key === 'Enter' || ev.key === ' ') {
-      const target = ev.target;
-      if (target && typeof target.closest === 'function') {
-        const inner = target.closest('[data-wblp-inner]');
-        if (inner) {
-          ev.preventDefault();
-          activateAlias(inner.getAttribute('data-wblp-inner'), state.modal.opener, state.modal.currentEntryId);
-        }
+      const inner = closestFromTarget(ev.target, '[data-wblp-inner]');
+      if (inner) {
+        ev.preventDefault();
+        activateAlias(inner.getAttribute('data-wblp-inner'), state.modal.opener, state.modal.currentEntryId);
       }
     }
     return;
   }
 
   if (ev.key !== 'Enter' && ev.key !== ' ') return;
-  const target = ev.target;
-  if (!target || typeof target.closest !== 'function') return;
-  const link = target.closest('#chat [data-wblp-link]');
+  const link = closestFromTarget(ev.target, '#chat [data-wblp-link]');
   if (!link) return;
   ev.preventDefault();
   ev.stopPropagation();

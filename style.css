@@ -214,6 +214,8 @@
 }
 
 #wblp-overlay .wblp-kicker {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -359,18 +361,20 @@
   color: var(--wblp-body-heading);
 }
 
-#wblp-overlay .wblp-body ul,
-#wblp-overlay .wblp-body ol {
+#wblp-overlay .wblp-body ul:not(.wblp-choices),
+#wblp-overlay .wblp-body ol:not(.wblp-choices) {
   margin: 0.25em 0 0.72em;
   padding-left: 1.3em;
 }
 
-#wblp-overlay .wblp-body li {
+#wblp-overlay .wblp-body ul:not(.wblp-choices) li,
+#wblp-overlay .wblp-body ol:not(.wblp-choices) li {
   margin: 0.18em 0;
   overflow-wrap: anywhere;
 }
 
-#wblp-overlay .wblp-body li::marker {
+#wblp-overlay .wblp-body ul:not(.wblp-choices) li::marker,
+#wblp-overlay .wblp-body ol:not(.wblp-choices) li::marker {
   color: var(--wblp-marker);
 }
 
@@ -430,7 +434,8 @@
 }
 
 /* ---------- 同名条目选择 & 档案目录管理列表 ---------- */
-#wblp-overlay .wblp-choices {
+#wblp-overlay .wblp-choices,
+#wblp-overlay .wblp-body ul.wblp-choices {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -439,19 +444,28 @@
   gap: 8px;
 }
 
+#wblp-overlay .wblp-choices > li {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 #wblp-overlay .wblp-choice-btn {
   width: 100%;
-  min-height: 44px;
+  min-height: 48px;
+  margin: 0;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+  padding: 11px 14px;
   border: 1px solid var(--wblp-card-border);
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--wblp-card-bg);
   color: inherit;
   font: inherit;
+  line-height: 1.45;
   text-align: left;
   cursor: pointer;
 }
@@ -462,14 +476,20 @@
 }
 
 #wblp-overlay .wblp-choice-name {
+  width: 100%;
   font-weight: 700;
+  font-size: 14.5px;
+  color: var(--wblp-body-heading);
   overflow-wrap: anywhere;
 }
 
 #wblp-overlay .wblp-choice-meta {
+  width: 100%;
   color: var(--wblp-body-muted);
   font-size: 12px;
-  white-space: nowrap;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* 目录顶部搜索与分类栏 */
@@ -599,11 +619,15 @@
 }
 
 #wblp-overlay .wblp-dir-tag {
+  max-width: 100%;
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--wblp-chip-bg);
   color: var(--wblp-body-muted);
   font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #wblp-overlay .wblp-dir-sub {
@@ -657,9 +681,20 @@
   font-size: 11.5px;
   line-height: 1.5;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 4px 12px;
+}
+
+#wblp-overlay .wblp-foot > span:first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+#wblp-overlay .wblp-foot > span:last-child {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 #wblp-overlay .wblp-body::-webkit-scrollbar {
@@ -759,10 +794,21 @@
     max-height: 80dvh;
   }
   #wblp-overlay .wblp-head {
-    padding: 12px 15px 10px;
+    padding: 12px 14px 10px;
+  }
+  #wblp-overlay .wblp-head-actions {
+    gap: 4px;
+  }
+  #wblp-overlay .wblp-action-btn {
+    height: 28px;
+    padding: 0 8px;
+    font-size: 11.5px;
   }
   #wblp-overlay .wblp-body {
-    padding: 14px 15px 16px;
+    padding: 14px 14px 16px;
+  }
+  #wblp-overlay .wblp-foot {
+    padding: 7px 14px;
   }
 }
 
