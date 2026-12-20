@@ -9,7 +9,7 @@
  */
 
 export const EXTENSION_ID = 'st-worldbook-lore-popup';
-export const EXTENSION_VERSION = '1.1.0';
+export const EXTENSION_VERSION = '1.1.1';
 
 export const DEFAULT_SETTINGS = Object.freeze({
   enabled: true,
@@ -49,10 +49,43 @@ const CATEGORY_WORDS = new Set([
 ]);
 
 const SYSTEM_TITLE_PATTERNS = [
-  /^\s*\[?\s*(?:initvar|initialvariables|mvu[_\s-]*update|mvu[_\s-]*schema|mvu[_\s-]*init|ejs|regex|css|style|script)\b/i,
-  /^(?:系统规则|扮演规则|输出格式|输出规范|写作规范|文风规范|防跑偏|防代写|状态栏|状态栏格式|变量更新|变量规则|思维链|破限|全局指令|作者的话|更新日志|cot|system\s*prompt|jailbreak|format\s*rules?)$/i,
-  /(?:变量初始化|输出格式要求|禁止扮演玩家|状态栏渲染|正则说明)/i,
+  // 1. 变量初始化、MVU、模板与脚本配置标题
+  /^\s*\[?\s*(?:initvar|initialvariables|mvu[_\s-]*update|mvu[_\s-]*schema|mvu[_\s-]*init|stat[_\s-]*data|ejs|regex|css|style|script)\b/i,
+  /(?:变量初始化|初始变量|变量结构|变量表|变量更新|变量规则|变量说明|状态初始化|正则说明|代码块格式)/i,
+  // 2. 支持带任意角色名前缀/序号后缀的状态栏、叙事权限、文风与扮演控制标题（如“沈知夏状态栏”“玩家设定与叙事权限”）
+  /(?:状态栏|控制栏|悬浮窗|顶部栏|底部栏|叙事权限|叙事规范|叙事规则|叙事要求|叙事视角|叙事风格|叙事节奏|行文规范|文风规范|文风要求|写作规范|写作要求|写作指导|扮演规则|扮演规范|扮演要求|扮演须知|防代写|防跑偏|防神转折|防OOC|禁止代写|禁止扮演玩家|输出格式|输出规范|输出要求|回复格式|回复要求|字数要求|字数限制|系统规则|系统提示|系统指令|全局指令|全局规则|核心指令|控制指令|思维链|破限|越狱|作者的话|更新日志|食用指南|使用说明)/i,
+  /\b(?:cot|ooc|jailbreak|system\s*prompt|output\s*format|format\s*rules?|writing\s*style|status\s*bar)\b/i,
+  // 3. 单纯以通用控制词命名的条目（整词匹配，避免误伤“魔法规则”等世界观词条）
+  /^(?:规则|格式|指令|提示词|文风|视角|人称|权限|注意事项|补充说明|prompt|rules?|instructions?|guidelines?)$/i,
 ];
+
+const JSON_KEY_LABELS = Object.freeze({
+  name: '名称',
+  fullname: '全名',
+  alias: '别名',
+  aliases: '别名',
+  title: '称号',
+  age: '年龄',
+  gender: '性别',
+  sex: '性别',
+  height: '身高',
+  birthday: '生日',
+  role: '定位',
+  identity: '身份',
+  occupation: '职业',
+  job: '职业',
+  affiliation: '所属',
+  likes: '喜好',
+  dislikes: '厌恶',
+  hobby: '爱好',
+  hobbies: '爱好',
+  goal: '目标',
+  goals: '目标',
+  secret: '秘密',
+  secrets: '秘密',
+  weakness: '弱点',
+  tone: '语气',
+});
 
 const XML_SECTION_LABELS = Object.freeze({
   appearance: '外貌特征',
@@ -203,6 +236,66 @@ export function parseEntryTitle(rawTitle) {
 }
 
 /**
+ * 尝试解析整段 JSON（或仅由单个 ```json ... ``` 代码块包裹的 JSON）
+ */
+function tryParseWholeJson(rawText) {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return null;
+  let candidate = trimmed;
+  const fenceMatch = /^```(?:json|jsonc)?\s*\n([\s\S]*?)\n```$/i.exec(trimmed);
+  if (fenceMatch) {
+    candidate = fenceMatch[1].trim();
+  }
+  if (!((candidate.startsWith('{') && candidate.endsWith('}')) || (candidate.startsWith('[') && candidate.endsWith(']')))) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(candidate);
+    return (parsed && typeof parsed === 'object') ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 统计 JSON 结构中的自然语言文本丰富度，用于区分：
+ * - 纯状态计数器初始化表（如 {"时间":"黄昏","好感度":0,"背包":[]} -> 无自然描述长句 -> 自动静默）
+ * - 用 JSON 编写的人物/世界观设定（如 {"姓名":"沈知夏","性格":"...","背景":"..."} -> 含描述语句 -> 正常开启）
+ */
+function hasDescriptiveProseInJson(node) {
+  let maxStrLen = 0;
+  let totalCjkChars = 0;
+  const walk = val => {
+    if (typeof val === 'string') {
+      const s = val.trim();
+      if (s.length > maxStrLen) maxStrLen = s.length;
+      const cjk = s.match(/[\u4e00-\u9fffA-Za-z]/g);
+      if (cjk) totalCjkChars += cjk.length;
+      return;
+    }
+    if (Array.isArray(val)) {
+      for (const item of val) walk(item);
+      return;
+    }
+    if (val && typeof val === 'object') {
+      for (const v of Object.values(val)) walk(v);
+    }
+  };
+  walk(node);
+  return maxStrLen >= 8 || totalCjkChars >= 24;
+}
+
+const META_DIRECTIVE_CUES = [
+  /禁止(?:扮演|代写|代替)/,
+  /不要(?:替|代替).*?(?:说话|发言|行动|决定)/,
+  /每次(?:回复|输出)(?:必须|末尾|都要|需)/,
+  /状态栏(?:格式|模板|必须|输出)/,
+  /叙事(?:权限|视角|人称)/,
+  /保持(?:第三人称|第一人称|第二人称)/,
+  /代码块包裹/,
+];
+
+/**
  * 判断条目是否为纯脚本、变量初始化或纯系统控制指令（用于默认防呆静默）
  */
 export function detectCodeOrSystemEntry(fullName, display, content) {
@@ -210,7 +303,7 @@ export function detectCodeOrSystemEntry(fullName, display, content) {
   const displayCheck = String(display || '').trim();
   for (const re of SYSTEM_TITLE_PATTERNS) {
     if (re.test(titleCheck) || re.test(displayCheck)) {
-      return { autoMuted: true, reason: '系统规则或初始化条目' };
+      return { autoMuted: true, reason: '状态栏或系统规则条目' };
     }
   }
 
@@ -219,14 +312,13 @@ export function detectCodeOrSystemEntry(fullName, display, content) {
     return { autoMuted: true, reason: '条目正文为空' };
   }
 
-  // 整段是 JSON 对象/数组（常见于 MVU 变量表）
-  if ((rawBody.startsWith('{') && rawBody.endsWith('}')) || (rawBody.startsWith('[') && rawBody.endsWith(']'))) {
-    try {
-      JSON.parse(rawBody);
-      return { autoMuted: true, reason: '纯 JSON 数据条目' };
-    } catch {
-      // 非纯 JSON，继续按普通文本判断
+  // 若正文是 JSON，区分“纯状态数值初始化表”与“JSON 格式人物/世界观设定”
+  const parsedJson = tryParseWholeJson(rawBody);
+  if (parsedJson) {
+    if (!hasDescriptiveProseInJson(parsedJson)) {
+      return { autoMuted: true, reason: '状态变量初始化数据' };
     }
+    return { autoMuted: false, reason: '' };
   }
 
   // 剥离 EJS 脚本、HTML 注释和围栏代码块后，看是否还有自然语言正文
@@ -238,6 +330,17 @@ export function detectCodeOrSystemEntry(fullName, display, content) {
 
   if (stripped.length < 2) {
     return { autoMuted: true, reason: '纯模板脚本或注释条目' };
+  }
+
+  // 正文语义兜底：短篇幅内密集出现 3 类以上扮演控制/状态栏格式指令
+  if (stripped.length < 1200) {
+    let cueHits = 0;
+    for (const re of META_DIRECTIVE_CUES) {
+      if (re.test(stripped)) cueHits++;
+    }
+    if (cueHits >= 3) {
+      return { autoMuted: true, reason: '扮演控制或格式指令条目' };
+    }
   }
 
   return { autoMuted: false, reason: '' };
@@ -612,8 +715,155 @@ export class AliasTrie {
   }
 }
 
+function prettyJsonKey(rawKey) {
+  const k = String(rawKey || '').trim();
+  if (!k) return '';
+  const lower = k.toLowerCase().replace(/[\s_-]+/g, '');
+  if (XML_SECTION_LABELS[lower]) return XML_SECTION_LABELS[lower];
+  if (JSON_KEY_LABELS[lower]) return JSON_KEY_LABELS[lower];
+  if (XML_SECTION_LABELS[k.toLowerCase()]) return XML_SECTION_LABELS[k.toLowerCase()];
+  if (JSON_KEY_LABELS[k.toLowerCase()]) return JSON_KEY_LABELS[k.toLowerCase()];
+  return k.replace(/_/g, ' ');
+}
+
+function isPrimitiveJsonVal(v) {
+  return v === null || v === undefined || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
+}
+
+function formatPrimitiveVal(v) {
+  if (typeof v === 'boolean') return v ? '是' : '否';
+  return String(v ?? '').trim();
+}
+
+function flattenObjectInline(obj) {
+  const parts = [];
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v === null || v === undefined || v === '') continue;
+    const label = prettyJsonKey(k);
+    if (isPrimitiveJsonVal(v)) {
+      const s = formatPrimitiveVal(v);
+      if (s) parts.push(`${label}：${s}`);
+    } else if (Array.isArray(v)) {
+      const items = v.map(x => (isPrimitiveJsonVal(x) ? formatPrimitiveVal(x) : JSON.stringify(x))).filter(Boolean);
+      if (items.length) parts.push(`${label}：${items.join('、')}`);
+    } else if (typeof v === 'object') {
+      const nested = flattenObjectInline(v);
+      if (nested) parts.push(`${label}（${nested}）`);
+    }
+  }
+  return parts.join('；');
+}
+
 /**
- * 替换基础酒馆宏并按设置清洗世界书正文中的模板/XML标签噪声
+ * 将用 JSON 编写的角色/世界观设定自动转换为易读的中文档案排版
+ */
+export function formatJsonLoreToMarkdown(parsed) {
+  if (!parsed || typeof parsed !== 'object') return '';
+
+  // 若外层仅有单一包裹根键（如 { "character": { ... } } 或 { "沈知夏": { ... } }），自动解包一层
+  let root = parsed;
+  if (!Array.isArray(root)) {
+    const keys = Object.keys(root);
+    if (keys.length === 1 && root[keys[0]] && typeof root[keys[0]] === 'object' && !Array.isArray(root[keys[0]])) {
+      root = root[keys[0]];
+    }
+  }
+
+  const out = [];
+
+  if (Array.isArray(root)) {
+    for (const item of root) {
+      if (item === null || item === undefined || item === '') continue;
+      if (isPrimitiveJsonVal(item)) {
+        const s = formatPrimitiveVal(item);
+        if (s) out.push(`- ${s}`);
+      } else if (typeof item === 'object' && !Array.isArray(item)) {
+        const summary = flattenObjectInline(item);
+        if (summary) out.push(`- ${summary}`);
+      }
+    }
+    return out.join('\n').trim();
+  }
+
+  for (const [rawKey, val] of Object.entries(root)) {
+    if (val === null || val === undefined || val === '') continue;
+    const label = prettyJsonKey(rawKey);
+
+    if (isPrimitiveJsonVal(val)) {
+      const str = formatPrimitiveVal(val);
+      if (!str) continue;
+      if (str.length > 64 || str.includes('\n')) {
+        out.push('', `【${label}】`, str, '');
+      } else {
+        out.push(`- **${label}**：${str}`);
+      }
+      continue;
+    }
+
+    if (Array.isArray(val)) {
+      if (!val.length) continue;
+      const allPrim = val.every(isPrimitiveJsonVal);
+      if (allPrim) {
+        const strs = val.map(formatPrimitiveVal).filter(Boolean);
+        if (!strs.length) continue;
+        const shortEnough = strs.every(s => s.length <= 22 && !s.includes('\n')) && strs.join('、').length <= 68;
+        if (shortEnough) {
+          out.push(`- **${label}**：${strs.join('、')}`);
+        } else {
+          out.push('', `【${label}】`, ...strs.map(s => `- ${s}`), '');
+        }
+      } else {
+        const rows = [];
+        for (const elem of val) {
+          if (!elem || typeof elem !== 'object') {
+            const s = formatPrimitiveVal(elem);
+            if (s) rows.push(`- ${s}`);
+            continue;
+          }
+          const entries = Object.entries(elem).filter(([, v]) => v !== null && v !== undefined && v !== '');
+          if (!entries.length) continue;
+          const headIdx = entries.findIndex(([k, v]) => isPrimitiveJsonVal(v) && /^(?:name|title|target|姓名|名称|对象|角色|标题|地点)$/i.test(k.trim()));
+          if (headIdx >= 0 && entries.length > 1) {
+            const headText = formatPrimitiveVal(entries[headIdx][1]);
+            const restObj = Object.fromEntries(entries.filter((_, idx) => idx !== headIdx));
+            const restStr = flattenObjectInline(restObj);
+            rows.push(restStr ? `- **${headText}**：${restStr}` : `- **${headText}**`);
+          } else {
+            const line = flattenObjectInline(elem);
+            if (line) rows.push(`- ${line}`);
+          }
+        }
+        if (rows.length) out.push('', `【${label}】`, ...rows, '');
+      }
+      continue;
+    }
+
+    if (typeof val === 'object') {
+      const subEntries = Object.entries(val).filter(([, v]) => v !== null && v !== undefined && v !== '');
+      if (!subEntries.length) continue;
+      out.push('', `【${label}】`);
+      for (const [subK, subV] of subEntries) {
+        const subLabel = prettyJsonKey(subK);
+        if (isPrimitiveJsonVal(subV)) {
+          const s = formatPrimitiveVal(subV);
+          if (s) out.push(`- **${subLabel}**：${s}`);
+        } else if (Array.isArray(subV) && subV.every(isPrimitiveJsonVal)) {
+          const items = subV.map(formatPrimitiveVal).filter(Boolean);
+          if (items.length) out.push(`- **${subLabel}**：${items.join('、')}`);
+        } else if (typeof subV === 'object') {
+          const flat = flattenObjectInline(subV);
+          if (flat) out.push(`- **${subLabel}**：${flat}`);
+        }
+      }
+      out.push('');
+    }
+  }
+
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * 替换基础酒馆宏并按设置清洗世界书正文中的模板/XML标签噪声（支持 JSON 设定可读化排版）
  */
 export function prepareEntryContent(rawContent, options = {}) {
   const user = options.userName || '你';
@@ -625,8 +875,9 @@ export function prepareEntryContent(rawContent, options = {}) {
     .replace(/\{\{\s*user\s*\}\}/gi, user)
     .replace(/\{\{\s*char\s*\}\}/gi, charName);
 
+  const rawTrimmed = macroReplaced.trim();
   if (!cleanNoise) {
-    return { text: macroReplaced.trim(), hasCleanedDiff: false, rawText: macroReplaced.trim() };
+    return { text: rawTrimmed, hasCleanedDiff: false, rawText: rawTrimmed };
   }
 
   let cleaned = macroReplaced
@@ -634,6 +885,19 @@ export function prepareEntryContent(rawContent, options = {}) {
     .replace(/<%[\s\S]*?%>/g, '')
     // 移除 HTML 注释
     .replace(/<!--[\s\S]*?-->/g, '');
+
+  // 若清洗脚本/注释后整段是 JSON 设定对象，则自动转为清爽的中文档案排版
+  const parsedJson = tryParseWholeJson(cleaned);
+  if (parsedJson) {
+    const formatted = formatJsonLoreToMarkdown(parsedJson);
+    if (formatted) {
+      return {
+        text: formatted,
+        rawText: rawTrimmed,
+        hasCleanedDiff: formatted !== rawTrimmed,
+      };
+    }
+  }
 
   // 处理单独占一行的 XML/伪标签，将外层空壳剥离、字段标签转为可读小节标题
   const lines = cleaned.split('\n').map(line => {
@@ -662,7 +926,6 @@ export function prepareEntryContent(rawContent, options = {}) {
   });
 
   cleaned = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-  const rawTrimmed = macroReplaced.trim();
 
   return {
     text: cleaned || rawTrimmed,

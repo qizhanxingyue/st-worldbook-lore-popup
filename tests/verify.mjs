@@ -287,3 +287,91 @@ console.log('\n=== 4. 零 AI 世界观自动分类、简详双版提炼与版本
 
   console.log('PASS: 零 AI 世界观自动分类、简明摘要抽取、提示词剔除与 Markdown 导出全部通过。');
 }
+
+console.log('\n=== 5. JSON 格式角色设定卡 vs 带角色名前缀状态栏/叙事权限规则真机回归测试 ===');
+{
+  const gravityCardEntries = [
+    normalizeRawEntry({
+      uid: 10,
+      comment: '沈知夏',
+      key: ['沈知夏'],
+      constant: true,
+      content: JSON.stringify({
+        姓名: '沈知夏',
+        年龄: 26,
+        身份: '室内建筑设计师',
+        性格: ['温柔细腻', '占有欲强'],
+        外貌: { 发型: '微卷黑长发', 穿搭: '米色针织开衫' },
+        背景: '从小在邻院长大，一直把照顾陆予安当作生活重心。',
+      }),
+    }, '重力系姐姐', 0),
+    normalizeRawEntry({
+      uid: 11,
+      comment: '何小满',
+      key: ['何小满', '小满'],
+      constant: false,
+      content: JSON.stringify({
+        姓名: '何小满',
+        性格: '活泼直率的工作室实习生，说话快言快语。',
+      }),
+    }, '重力系姐姐', 1),
+    normalizeRawEntry({
+      uid: 12,
+      comment: '世界观',
+      key: ['世界观'],
+      constant: true,
+      content: JSON.stringify({
+        时代背景: '现代南方滨海都市日常，围绕老城区街巷与设计工作室展开的人际故事。',
+        主要舞台: ['老城梧桐巷', '知夏建筑事务所'],
+      }),
+    }, '重力系姐姐', 2),
+    normalizeRawEntry({
+      uid: 13,
+      comment: '玩家设定与叙事权限',
+      key: [],
+      constant: true,
+      content: '陆予安的言行与心理活动属于玩家叙事权限，AI严禁代写玩家的台词与决定。',
+    }, '重力系姐姐', 3),
+    normalizeRawEntry({
+      uid: 14,
+      comment: '沈知夏状态栏',
+      key: [],
+      constant: true,
+      content: '每次回复末尾按指定格式输出当前时间、地点与沈知夏情绪值状态栏。',
+    }, '重力系姐姐', 4),
+    normalizeRawEntry({
+      uid: 15,
+      comment: '初始状态数据',
+      key: [],
+      constant: true,
+      content: '{"好感度": 50, "心情": "平静", "回合": 1}',
+    }, '重力系姐姐', 5),
+  ];
+
+  const db = buildLoreDatabase(gravityCardEntries, {}, 'char::gravity');
+  const mapByTitle = Object.fromEntries(db.entries.map(e => [e.display, e]));
+
+  assert.equal(mapByTitle['沈知夏'].linkActive, true, 'JSON 编写的女主设定应默认开启画线');
+  assert.equal(mapByTitle['何小满'].linkActive, true, 'JSON 编写的配角设定应默认开启画线');
+  assert.equal(mapByTitle['世界观'].linkActive, true, 'JSON 编写的世界观设定应默认开启画线');
+
+  assert.equal(mapByTitle['玩家设定与叙事权限'].linkActive, false, '叙事权限规则条目应自动静默');
+  assert.equal(mapByTitle['沈知夏状态栏'].linkActive, false, '带角色名前缀的状态栏条目应自动静默');
+  assert.equal(mapByTitle['初始状态数据'].linkActive, false, '纯短数值状态 JSON 表应自动静默');
+
+  // 检查 JSON 设定净读格式化效果
+  const readable = prepareEntryContent(mapByTitle['沈知夏'].content, { cleanPromptNoise: true });
+  assert.ok(!readable.text.startsWith('{'), '净读模式应将 JSON 设定转换为中文排版而非裸大括号');
+  assert.ok(readable.text.includes('**姓名**：沈知夏') && readable.text.includes('【外貌】'), '应包含格式化字段与子小节');
+  assert.equal(readable.hasCleanedDiff, true, '应保留查看原始 JSON 的切换能力');
+
+  // 检查《世界观总结》对 JSON 角色卡的收录与分类
+  const wv = buildWorldviewSummary(db.entries, { charName: '重力系姐姐' });
+  assert.equal(wv.includedCount, 3, '3 条 JSON 设定均应被纳入世界观总结');
+  assert.equal(wv.excludedSystemCount, 3, '3 条规则/状态栏/数值表均应被自动剔除');
+  const byCat = Object.fromEntries(wv.categories.map(c => [c.key, c.items]));
+  assert.ok(byCat.character?.some(i => i.title === '沈知夏'), 'JSON 人物应准确归入人物与角色');
+  assert.ok(byCat.world?.some(i => i.title === '世界观'), 'JSON 世界观应准确归入世界背景与法则');
+
+  console.log('PASS: JSON 角色设定卡开启画线、可读化转换及带前缀状态栏/叙事权限静默全部通过。');
+}
