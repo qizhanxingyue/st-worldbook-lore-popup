@@ -573,3 +573,15 @@ console.log('\n=== 6. 多角色/多地点合集条目零 AI 单角色精准切�
 
   console.log('PASS: 多角色/多地点合集切片、代号与称谓识别、领主括号防误判及散文兜底全部通过。');
 }
+
+console.log('\n=== 7. 新消息流式锁防卡死（dryRun 空跑 / #mes_stop 未收起）回归校验 ===');
+{
+  const indexSrc = source('index.js');
+  assert.ok(!/state\.streaming\s*=\s*true/.test(indexSrc), '严禁使用可能被 dryRun 永久卡死的无超时布尔流式锁');
+  assert.ok(!/getElementById\(['"]mes_stop['"]\)/.test(indexSrc), 'isHostStreaming 不应依赖在 generation_ended 时仍未隐藏的 #mes_stop 按钮');
+  assert.match(indexSrc, /dryRun\s*===\s*true\s*\|\|\s*type\s*===\s*['"]quiet['"]/, 'generation_started 必须忽略算字数 dryRun 与后台 quiet 生成');
+  assert.match(indexSrc, /STREAM_TOKEN_RECEIVED\s*\|\|\s*['"]stream_token_received['"]/, '应监听真实流式吐字事件维护短时租约');
+  assert.match(indexSrc, /MESSAGE_RECEIVED\s*\|\|\s*['"]message_received['"]/, '应监听新消息接收事件触发强制画线与延迟补扫');
+  assert.match(indexSrc, /schedulePostRenderScan\(/, '生成结束与楼层渲染事件应统一走强制直扫 + 延迟补扫管线');
+  console.log('PASS: 新消息流式短租约解锁、dryRun/quiet 过滤与多阶段补扫守护校验通过。');
+}

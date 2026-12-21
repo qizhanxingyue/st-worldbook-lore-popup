@@ -50,7 +50,9 @@ const state = {
   abort: null,
   editTimer: null,
   running: false,
-  streaming: false,
+  streamingUntil: 0,
+  stEventsBound: false,
+  postRenderTimers: [],
   mutatingDom: false,
   currentCardKey: 'default',
   currentCardLabel: '未选择角色',
@@ -455,11 +457,11 @@ function rebuildDatabaseAndRelink() {
 /* ==================== 高性能防卡顿 DOM 扫描与增量队列 ==================== */
 
 function isHostStreaming() {
-  if (state.streaming) return true;
+  if (state.streamingUntil > 0) {
+    if (performance.now() < state.streamingUntil) return true;
+    state.streamingUntil = 0;
+  }
   try {
-    if (globalThis.is_send_press === true) return true;
-    const stopBtn = document.getElementById('mes_stop');
-    if (stopBtn && stopBtn.offsetParent !== null && !stopBtn.hidden) return true;
     if (document.querySelector('#chat .mes.streaming')) return true;
   } catch {}
   return false;
@@ -517,7 +519,7 @@ function wrapTextNode(textNode, trie) {
   }
 }
 
-function scanSingleMesText(mesText) {
+function scanSingleMesText(mesText, ignoreProcessed = false) {
   const settings = getSettings();
   const trie = state.db.trie;
   if (!settings.enabled || !trie || !trie.size || !mesText || !mesText.isConnected) return;
@@ -526,7 +528,7 @@ function scanSingleMesText(mesText) {
   const targets = [];
   let node = walker.nextNode();
   while (node) {
-    if (node.nodeValue && node.nodeValue.trim() && !state.processedTexts.has(node)) {
+    if (node.nodeValue && node.nodeValue.trim() && (ignoreProcessed || !state.processedTexts.has(node))) {
       const parent = node.parentElement;
       if (parent && typeof parent.closest === 'function' && !parent.closest(SKIP_SELECTOR)) {
         targets.push(node);
@@ -630,7 +632,7 @@ function enqueueMesText(mesText, immediate = false) {
 /**
  * 扫描当前聊天区：最新 6 层（屏幕可视区）立即完成，更早的历史楼层按倒序放入空闲帧分批补齐
  */
-function scanAllChatFloors() {
+function scanAllChatFloors(force = false, ignoreRecentProcessed = false) {
   if (!state.running || !getSettings().enabled) return;
   const trie = state.db.trie;
   if (!trie || !trie.size) return;
@@ -643,10 +645,10 @@ function scanAllChatFloors() {
   const ctx = getSTContext();
   const recentStart = Math.max(0, allNodes.length - IMMEDIATE_RECENT_FLOORS);
 
-  if (!isHostStreaming()) {
+  if (force || !isHostStreaming()) {
     for (let i = allNodes.length - 1; i >= recentStart; i--) {
       const el = allNodes[i];
-      if (shouldProcessMesText(el, ctx)) scanSingleMesText(el);
+      if (shouldProcessMesText(el, ctx)) scanSingleMesText(el, ignoreRecentProcessed);
     }
   } else {
     for (let i = allNodes.length - 1; i >= recentStart; i--) {
@@ -2508,7 +2510,7 @@ function observeChatContainer() {
   if (!state.running) return;
   const root = document.getElementById('chat');
   if (!root) return;
-  if (state.observer && state.observedRoot === root) return;
+  if (state.observer && state.observedRoot === root && root.isConnected) return;
   if (state.observer) state.observer.disconnect();
 
   state.observedRoot = root;
@@ -2543,7 +2545,10 @@ function observeChatContainer() {
     }
 
     if (!dirtyFloors.size) return;
-    // 若仅变动了 1~2 层（如新消息到达或某层被编辑），立即精准扫描该层；若批量载入很多层，走分帧队列
+    // 若当前确实处于前台流式吐字窗口，每次正文跳字只顺延 340ms 短租约；一旦停止吐字会自动过期解锁
+    if (state.streamingUntil > performance.now()) {
+      state.streamingUntil = Math.max(state.streamingUntil, performance.now() + 340);
+    }
     const immediate = dirtyFloors.size <= 2 && !isHostStreaming();
     for (const mt of dirtyFloors) {
       enqueueMesText(mt, immediate);
@@ -2553,24 +2558,78 @@ function observeChatContainer() {
   state.observer.observe(root, { childList: true, subtree: true, characterData: true });
 }
 
-function bindHostEvents() {
-  addDocListener('click', onDocumentClick, true);
-  addDocListener('keydown', onDocumentKeydown, true);
+function clearPostRenderTimers() {
+  for (const t of state.postRenderTimers) {
+    clearTimeout(t);
+    state.timers.delete(t);
+  }
+  state.postRenderTimers.length = 0;
+}
 
+function maybeSyncDynamicChatBook() {
+  if (!state.running) return false;
+  const settings = getSettings();
+  if (!settings.sources?.chatBook) return false;
   const ctx = getSTContext();
-  const ev = (ctx && (ctx.eventTypes || ctx.event_types)) || {};
+  const chatBook = String(ctx?.chatMetadata?.world_info || '').trim();
+  if (chatBook && !state.loadedBooks.some(b => b.name === chatBook)) {
+    void reloadWorldbooks(false);
+    return true;
+  }
+  return false;
+}
 
-  const onFloorEvent = messageId => {
-    observeChatContainer();
-    if (typeof messageId === 'number' || (typeof messageId === 'string' && /^\d+$/.test(messageId))) {
-      const target = document.querySelector(`#chat .mes[mesid="${messageId}"] .mes_text`);
-      if (target) {
-        enqueueMesText(target, !isHostStreaming());
-        return;
+function scanTargetOrRecent(messageId = null, force = true) {
+  if (!state.running || !getSettings().enabled) return;
+  observeChatContainer();
+  if (typeof messageId === 'number' || (typeof messageId === 'string' && /^\d+$/.test(messageId))) {
+    const target = document.querySelector(`#chat .mes[mesid="${messageId}"] .mes_text`);
+    if (target) {
+      if (force || !isHostStreaming()) {
+        if (shouldProcessMesText(target, getSTContext())) {
+          scanSingleMesText(target, true);
+        }
+      } else {
+        enqueueMesText(target, false);
       }
+      return;
     }
-    scanAllChatFloors();
-  };
+  }
+  scanAllChatFloors(force, true);
+}
+
+function schedulePostRenderScan(messageId = null, clearStreaming = true) {
+  if (!state.running) return;
+  if (clearStreaming) state.streamingUntil = 0;
+  if (!state.rawEntries.length) {
+    void reloadWorldbooks(false);
+  } else {
+    maybeSyncDynamicChatBook();
+  }
+  scanTargetOrRecent(messageId, true);
+  clearPostRenderTimers();
+  // 在 120ms 与 420ms 后各做一次轻量补扫，兼容正则美化、思维链折叠或 MVU 在生成结束后异步重绘消息 DOM
+  for (const delay of [120, 420]) {
+    const t = setTimeout(() => {
+      state.timers.delete(t);
+      const idx = state.postRenderTimers.indexOf(t);
+      if (idx !== -1) state.postRenderTimers.splice(idx, 1);
+      if (!state.running) return;
+      if (!maybeSyncDynamicChatBook()) {
+        scanAllChatFloors(!isHostStreaming(), true);
+      }
+    }, delay);
+    state.postRenderTimers.push(t);
+    state.timers.add(t);
+  }
+}
+
+function ensureSTEventsBound() {
+  if (state.stEventsBound) return;
+  const ctx = getSTContext();
+  if (!ctx || !ctx.eventSource) return;
+  state.stEventsBound = true;
+  const ev = ctx.eventTypes || ctx.event_types || {};
 
   addSTEvent(ev.APP_READY || 'app_ready', () => {
     mountSettingsPanel();
@@ -2580,7 +2639,8 @@ function bindHostEvents() {
   });
 
   addSTEvent(ev.CHAT_CHANGED || 'chat_id_changed', () => {
-    state.streaming = false;
+    state.streamingUntil = 0;
+    clearPostRenderTimers();
     closeModal();
     Object.assign(state.modal, { dirQuery: '', dirFilter: 'all', dirLimit: 80, wvCategory: 'all', wvQuery: '' });
     observeChatContainer();
@@ -2591,19 +2651,35 @@ function bindHostEvents() {
   addSTEvent(ev.WORLDINFO_UPDATED || 'worldinfo_updated', () => { void reloadWorldbooks(true); });
   addSTEvent(ev.WORLDINFO_SETTINGS_UPDATED || 'worldinfo_settings_updated', () => { void reloadWorldbooks(false); });
 
-  addSTEvent(ev.GENERATION_STARTED || 'generation_started', () => { state.streaming = true; });
-  const onGenEnd = () => {
-    state.streaming = false;
-    scanAllChatFloors();
-  };
+  addSTEvent(ev.GENERATION_STARTED || 'generation_started', (type, _options, dryRun) => {
+    // 忽略酒馆后台算 Token 空跑 (dryRun) 与后台静默生成 (quiet)，避免无结束事件导致流式锁卡死
+    if (dryRun === true || type === 'quiet') return;
+    state.streamingUntil = performance.now() + 1800;
+  });
+  addSTEvent(ev.STREAM_TOKEN_RECEIVED || 'stream_token_received', () => {
+    state.streamingUntil = performance.now() + 420;
+  });
+
+  const onGenEnd = () => schedulePostRenderScan(null, true);
   addSTEvent(ev.GENERATION_ENDED || 'generation_ended', onGenEnd);
   addSTEvent(ev.GENERATION_STOPPED || 'generation_stopped', onGenEnd);
 
+  const onFloorEvent = messageId => schedulePostRenderScan(messageId, true);
   addSTEvent(ev.CHARACTER_MESSAGE_RENDERED || 'character_message_rendered', onFloorEvent);
+  addSTEvent(ev.MESSAGE_RECEIVED || 'message_received', onFloorEvent);
   addSTEvent(ev.MESSAGE_UPDATED || 'message_updated', onFloorEvent);
   addSTEvent(ev.MESSAGE_EDITED || 'message_edited', onFloorEvent);
   addSTEvent(ev.MESSAGE_SWIPED || 'message_swiped', onFloorEvent);
-  addSTEvent(ev.MORE_MESSAGES_LOADED || 'more_messages_loaded', () => scanAllChatFloors());
+  addSTEvent(ev.MORE_MESSAGES_LOADED || 'more_messages_loaded', () => {
+    observeChatContainer();
+    scanAllChatFloors(true, false);
+  });
+}
+
+function bindHostEvents() {
+  addDocListener('click', onDocumentClick, true);
+  addDocListener('keydown', onDocumentKeydown, true);
+  ensureSTEventsBound();
 }
 
 /* ==================== 扩展生命周期钩子与公开接口 ==================== */
@@ -2630,6 +2706,7 @@ function startRuntime() {
   const t = setTimeout(() => {
     state.timers.delete(t);
     if (!state.running) return;
+    ensureSTEventsBound();
     mountSettingsPanel();
     observeChatContainer();
     if (!state.rawEntries.length) void reloadWorldbooks(false);
@@ -2647,7 +2724,9 @@ function stopRuntime(removeSettingsPanel = true) {
   state.orb = null;
   state.editTimer = null;
   state.bookCache.clear();
-  state.streaming = false;
+  state.streamingUntil = 0;
+  state.stEventsBound = false;
+  clearPostRenderTimers();
   state.reloadSeq++;
 
   cancelIdleQueue();

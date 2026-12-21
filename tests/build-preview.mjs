@@ -149,7 +149,8 @@ function installMockHost(localVersion) {
     event_types: {
       APP_READY: 'app_ready', CHAT_CHANGED: 'chat_id_changed',
       GENERATION_STARTED: 'generation_started', GENERATION_ENDED: 'generation_ended',
-      GENERATION_STOPPED: 'generation_stopped', CHARACTER_MESSAGE_RENDERED: 'character_message_rendered',
+      GENERATION_STOPPED: 'generation_stopped', STREAM_TOKEN_RECEIVED: 'stream_token_received',
+      CHARACTER_MESSAGE_RENDERED: 'character_message_rendered', MESSAGE_RECEIVED: 'message_received',
       WORLDINFO_UPDATED: 'worldinfo_updated',
     },
     saveSettingsDebounced() {
