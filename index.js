@@ -19,6 +19,8 @@ import {
   getCardProfile,
   normalizeRawEntry,
   buildLoreDatabase,
+  deepMergeStatData,
+  resolveStagedGroupState,
   prepareEntryContent,
   extractSubEntrySlice,
   splitWordList,
@@ -62,6 +64,8 @@ const state = {
   db: {
     entries: [],
     entryMap: new Map(),
+    stageGroups: new Map(),
+    routing: null,
     aliasIndex: new Map(),
     trie: null,
     stats: { totalEntries: 0, activeEntries: 0, mutedEntries: 0, keywordCount: 0 },
@@ -109,6 +113,7 @@ const state = {
     vpCleanup: null,
     viewMode: 'entry',     // 'entry' | 'chooser' | 'directory' | 'worldview' | 'settings'
     currentEntryId: null,
+    currentStageGroupKey: '',
     showingRaw: false,
     focusAlias: '',
     showingFullEntry: false,
@@ -141,6 +146,67 @@ function getHelper() {
   } catch {
     return null;
   }
+}
+
+function extractStatDataFromBox(box) {
+  if (!box || typeof box !== 'object') return null;
+  if (box.stat_data && typeof box.stat_data === 'object' && !Array.isArray(box.stat_data)) {
+    return box.stat_data;
+  }
+  return null;
+}
+
+/**
+ * 只读读取当前会话的最新 MVU `stat_data`（自动合并世界书 `[InitVar]` 初始默认值，不写任何宿主状态）
+ */
+function readLiveMvuStatData() {
+  const base = state.db.routing?.initStatData || null;
+  let live = null;
+
+  try {
+    const mvu = globalThis.Mvu;
+    if (mvu && typeof mvu.getMvuData === 'function') {
+      const res = mvu.getMvuData({ type: 'message', message_id: 'latest' });
+      live = extractStatDataFromBox(res);
+    }
+  } catch {}
+
+  if (!live) {
+    try {
+      const helper = getHelper();
+      if (helper && typeof helper.getVariables === 'function') {
+        const res = helper.getVariables({ type: 'message' });
+        live = extractStatDataFromBox(res);
+      }
+    } catch {}
+  }
+
+  if (!live) {
+    try {
+      const ctx = getSTContext();
+      if (ctx && Array.isArray(ctx.chat)) {
+        for (let i = ctx.chat.length - 1; i >= 0; i--) {
+          const mes = ctx.chat[i];
+          if (!mes || typeof mes !== 'object') continue;
+          const swipeId = Number.isInteger(mes.swipe_id) ? mes.swipe_id : 0;
+          const vars = mes.variables;
+          if (Array.isArray(vars)) {
+            live = extractStatDataFromBox(vars[swipeId]) || extractStatDataFromBox(vars[0]);
+          } else if (vars && typeof vars === 'object') {
+            live = extractStatDataFromBox(vars[swipeId]) || extractStatDataFromBox(vars);
+          }
+          if (!live && mes.extra) live = extractStatDataFromBox(mes.extra.variables);
+          if (live) break;
+        }
+      }
+      if (!live && ctx?.chatMetadata) {
+        live = extractStatDataFromBox(ctx.chatMetadata.variables);
+      }
+    } catch {}
+  }
+
+  if (!base && !live) return null;
+  return deepMergeStatData(base || {}, live || {});
 }
 
 function getSettings() {
@@ -799,6 +865,7 @@ function openPage(key, opener = null, fromTab = false) {
   if (m.isOpen && m.viewMode === 'settings') flushTextChanges();
   openModalShell(opener);
   m.currentEntryId = null;
+  m.currentStageGroupKey = '';
   m.focusAlias = '';
   m.showingFullEntry = false;
   m.activeSlice = null;
@@ -816,9 +883,9 @@ function focusQuiet(node) {
 function rememberView() {
   const m = state.modal;
   if (!m.isOpen) return;
-  const { viewMode, currentEntryId, showingRaw, focusAlias, showingFullEntry, tab, chooser } = m;
+  const { viewMode, currentEntryId, currentStageGroupKey, showingRaw, focusAlias, showingFullEntry, tab, chooser } = m;
   const focusIndex = [...m.bodyEl.querySelectorAll('button,[tabindex="0"]')].indexOf(document.activeElement);
-  m.historyStack.push({ viewMode, currentEntryId, showingRaw, focusAlias, showingFullEntry, tab, chooser, focusIndex, top: m.bodyEl.scrollTop });
+  m.historyStack.push({ viewMode, currentEntryId, currentStageGroupKey, showingRaw, focusAlias, showingFullEntry, tab, chooser, focusIndex, top: m.bodyEl.scrollTop });
   if (m.historyStack.length > 60) m.historyStack.shift();
 }
 function restoreView() {
@@ -830,7 +897,8 @@ function restoreView() {
   if (m.viewMode === 'settings') flushTextChanges();
   m.tab = prev.tab;
   if (prev.viewMode === 'entry') {
-    showEntryById(prev.currentEntryId, m.opener, false, prev.focusAlias || '');
+    const singleLayer = !prev.currentStageGroupKey;
+    showEntryById(prev.currentEntryId, m.opener, false, prev.focusAlias || '', singleLayer);
     if (prev.showingRaw || prev.showingFullEntry) {
       m.showingRaw = Boolean(prev.showingRaw);
       m.showingFullEntry = Boolean(prev.showingFullEntry);
@@ -974,6 +1042,7 @@ function closeModal() {
   m.historyStack = [];
   m.chooser = null;
   m.currentEntryId = null;
+  m.currentStageGroupKey = '';
   m.focusAlias = '';
   m.showingFullEntry = false;
   m.activeSlice = null;
@@ -991,7 +1060,10 @@ function appendInlineWithLinks(parent, text, currentEntryId, linkContext = null)
   const trie = (settings.enableInnerLinks && state.db.trie && currentEntryId) ? state.db.trie : null;
   const allowSiblings = Boolean(linkContext && linkContext.allowSameEntrySiblings);
   const selfTokens = (linkContext && linkContext.selfTokens) || null;
-  const excludeSet = (!allowSiblings && currentEntryId) ? new Set([currentEntryId]) : null;
+  const extraExcludeIds = (linkContext && Array.isArray(linkContext.extraExcludeIds)) ? linkContext.extraExcludeIds : [];
+  const excludeSet = (!allowSiblings && (currentEntryId || extraExcludeIds.length))
+    ? new Set([currentEntryId, ...extraExcludeIds].filter(Boolean))
+    : null;
 
   const isSelfSliceAlias = alias => {
     if (!allowSiblings || !currentEntryId) return false;
@@ -1242,24 +1314,115 @@ function renderCurrentEntryBody() {
 
   const settings = getSettings();
   const identity = resolveCurrentCardIdentity();
+  const statData = readLiveMvuStatData();
+  const lockSpoilers = Boolean(settings.lockAffectionSpoilers);
+
+  // 分层好感度档案组（如 `角色档｜沈知夏｜01表层/02中层/03底层`）合并展示视图
+  const activeGroup = m.currentStageGroupKey
+    ? state.db.stageGroups?.get(m.currentStageGroupKey)
+    : null;
+
+  if (activeGroup) {
+    m.activeSlice = null;
+    const tierState = resolveStagedGroupState(activeGroup, statData, state.db.routing, lockSpoilers);
+    const lead = activeGroup.entries[0] || entry;
+    const rawCombined = tierState.unlockedEntries.map(le => `【${le.fullName}】\n${le.content}`).join('\n\n---\n\n');
+    const cleanLayers = [];
+    let hasDiff = false;
+    let hasConditional = false;
+    for (const le of tierState.unlockedEntries) {
+      const prep = prepareEntryContent(le.content, {
+        userName: identity.userName,
+        charName: identity.charName,
+        cleanPromptNoise: settings.cleanPromptNoise && !m.showingRaw,
+        statData,
+        lockAffectionSpoilers: lockSpoilers,
+      });
+      if (prep.hasCleanedDiff) hasDiff = true;
+      if (prep.hasEjsConditional) hasConditional = true;
+      if (prep.text) cleanLayers.push(prep.text);
+    }
+
+    // 开启好感防剧透锁时隐藏“查看原文”，防止点出未触发的 EJS 隐藏分支源码
+    if (!lockSpoilers && settings.cleanPromptNoise && (hasDiff || hasConditional)) {
+      m.rawToggleBtn.hidden = false;
+      m.rawToggleBtn.textContent = m.showingRaw ? '净读视图' : '查看原文';
+    } else {
+      m.rawToggleBtn.hidden = true;
+      if (lockSpoilers) m.showingRaw = false;
+    }
+
+    m.titleEl.textContent = activeGroup.title;
+    const kickerParts = [formatBookDisplayName(activeGroup.bookName)];
+    if (activeGroup.category) kickerParts.push(activeGroup.category);
+    kickerParts.push('好感度分层档案');
+    m.kickerEl.textContent = kickerParts.join(' · ');
+
+    const allOtherNames = [...new Set([...lead.parts.slice(1), ...lead.aliases, ...lead.derivedAliases])]
+      .filter(n => n && n !== activeGroup.title)
+      .slice(0, 8);
+    if (allOtherNames.length) {
+      m.subtitleEl.textContent = `关联词：${allOtherNames.join(' / ')}`;
+      m.subtitleEl.hidden = false;
+    } else {
+      m.subtitleEl.textContent = '';
+      m.subtitleEl.hidden = true;
+    }
+
+    if (m.scopeBar) {
+      m.scopeBar.hidden = false;
+      m.scopeToggleBtn.hidden = true;
+      if (lockSpoilers) {
+        const favPrefix = tierState.affection !== null
+          ? `当前好感度 ${tierState.affection}${tierState.mindStage ? `（${tierState.mindStage}）` : ''} · `
+          : '';
+        const layerNote = tierState.unlockedCount < tierState.totalCount
+          ? `已解锁 ${tierState.unlockedCount}/${tierState.totalCount} 层${tierState.nextGate !== null ? `（下一层需好感 ${tierState.nextGate}）` : '（深层待解锁）'}`
+          : `已解锁全部 ${tierState.totalCount}/${tierState.totalCount} 层`;
+        m.scopeNoteEl.textContent = favPrefix + layerNote;
+      } else {
+        m.scopeNoteEl.textContent = `好感防剧透已关闭 · 正在显示全部 ${tierState.totalCount}/${tierState.totalCount} 层设定`;
+      }
+    }
+
+    if (m.showingRaw) {
+      m.bodyEl.replaceChildren(ui('pre', 'wblp-codeblock', rawCombined));
+    } else {
+      renderRichLoreText(m.bodyEl, cleanLayers.join('\n\n---\n\n'), lead.id, {
+        extraExcludeIds: activeGroup.entryIds,
+      });
+    }
+
+    if (m.titleEl.scrollWidth > m.titleEl.clientWidth) {
+      m.bodyEl.prepend(ui('h3', 'wblp-whole-title', activeGroup.title));
+    }
+    m.bodyEl.scrollTop = 0;
+    return;
+  }
+
   const prepared = prepareEntryContent(entry.content, {
     userName: identity.userName,
     charName: identity.charName,
     cleanPromptNoise: settings.cleanPromptNoise && !m.showingRaw,
+    statData,
+    lockAffectionSpoilers: lockSpoilers,
   });
 
-  // 只有当条目确实含有被清洗掉的模板/标签噪声时，才展示“查看原文/净读视图”切换按钮
+  // 只有当条目确实含有被清洗掉的模板/标签噪声，且未处于 EJS 条件分支防剧透保护中时，才展示“查看原文”切换按钮
   const probeClean = prepareEntryContent(entry.content, {
     userName: identity.userName,
     charName: identity.charName,
     cleanPromptNoise: true,
+    statData,
+    lockAffectionSpoilers: lockSpoilers,
   });
 
-  if (settings.cleanPromptNoise && probeClean.hasCleanedDiff) {
+  if (settings.cleanPromptNoise && probeClean.hasCleanedDiff && !(lockSpoilers && probeClean.hasEjsConditional)) {
     m.rawToggleBtn.hidden = false;
     m.rawToggleBtn.textContent = m.showingRaw ? '净读视图' : '查看原文';
   } else {
     m.rawToggleBtn.hidden = true;
+    if (lockSpoilers && probeClean.hasEjsConditional) m.showingRaw = false;
   }
 
   const slice = (settings.focusSubEntries && m.focusAlias)
@@ -1363,7 +1526,7 @@ function formatBookDisplayName(bookName) {
   return raw;
 }
 
-function showEntryById(entryId, opener, pushCurrentToHistory = false, clickedAlias = '') {
+function showEntryById(entryId, opener, pushCurrentToHistory = false, clickedAlias = '', singleLayerMode = false) {
   const entry = state.db.entryMap.get(entryId);
   if (!entry) return;
 
@@ -1372,7 +1535,17 @@ function showEntryById(entryId, opener, pushCurrentToHistory = false, clickedAli
   if (!state.running) return;
   openModalShell(opener);
   m.viewMode = 'entry';
-  m.currentEntryId = entryId;
+
+  const settings = getSettings();
+  const group = entry.stageGroupKey ? state.db.stageGroups?.get(entry.stageGroupKey) : null;
+  if (group && (!singleLayerMode || settings.lockAffectionSpoilers)) {
+    m.currentStageGroupKey = group.key;
+    m.currentEntryId = group.entries[0]?.id || entryId;
+  } else {
+    m.currentStageGroupKey = '';
+    m.currentEntryId = entryId;
+  }
+
   m.showingRaw = false;
   m.focusAlias = String(clickedAlias || '').trim();
   m.showingFullEntry = false;
@@ -1394,6 +1567,7 @@ function openChooserModal(alias, candidateIds, opener) {
   const m = state.modal;
   m.viewMode = 'chooser';
   m.currentEntryId = null;
+  m.currentStageGroupKey = '';
   m.focusAlias = '';
   m.showingFullEntry = false;
   m.activeSlice = null;
@@ -1412,6 +1586,7 @@ function openChooserModal(alias, candidateIds, opener) {
   for (const id of candidateIds) {
     const entry = state.db.entryMap.get(id);
     if (!entry) continue;
+    const group = entry.stageGroupKey ? state.db.stageGroups?.get(entry.stageGroupKey) : null;
     const li = document.createElement('li');
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -1420,11 +1595,15 @@ function openChooserModal(alias, candidateIds, opener) {
 
     const nameSpan = document.createElement('span');
     nameSpan.className = 'wblp-choice-name';
-    nameSpan.textContent = entry.fullName;
+    nameSpan.textContent = group ? group.title : entry.fullName;
 
     const metaSpan = document.createElement('span');
     metaSpan.className = 'wblp-choice-meta';
-    metaSpan.textContent = [formatBookDisplayName(entry.bookName), entry.category].filter(Boolean).join(' · ');
+    metaSpan.textContent = [
+      formatBookDisplayName(entry.bookName),
+      entry.category,
+      group ? '好感度分层档案' : '',
+    ].filter(Boolean).join(' · ');
     metaSpan.title = entry.bookName || '';
 
     btn.append(nameSpan, metaSpan);
@@ -1445,9 +1624,12 @@ function activateAlias(alias, opener, fromEntryId = null) {
   const trimmed = String(alias || '').trim();
   if (!trimmed) return;
   const allIds = state.db.aliasIndex.get(trimmed) || [];
-  let candidates = allIds.filter(id => id !== fromEntryId);
+  const activeGroupIds = state.modal.currentStageGroupKey
+    ? new Set(state.db.stageGroups?.get(state.modal.currentStageGroupKey)?.entryIds || [])
+    : null;
+  let candidates = allIds.filter(id => id !== fromEntryId && (!activeGroupIds || !activeGroupIds.has(id)));
   // 若当前正在阅读合集条目的某个单角色切片，允许点击同一合集内的其他角色直接切换至对方切片
-  if (!candidates.length && fromEntryId && allIds.includes(fromEntryId)) {
+  if (!candidates.length && fromEntryId && allIds.includes(fromEntryId) && !activeGroupIds) {
     const m = state.modal;
     if (m.viewMode === 'entry' && m.currentEntryId === fromEntryId && m.activeSlice?.matched && !m.showingFullEntry) {
       const selfSet = buildSelfSliceTokens(m.focusAlias, m.activeSlice);
@@ -1455,6 +1637,24 @@ function activateAlias(alias, opener, fromEntryId = null) {
         candidates = [fromEntryId];
       }
     }
+  }
+
+  // 将同一好感度分层角色组（如 01表层/02中层/03底层）折叠为单一代表条目，直接进入好感合并档案
+  if (candidates.length > 1) {
+    const seenGroups = new Set();
+    const collapsed = [];
+    for (const id of candidates) {
+      const e = state.db.entryMap.get(id);
+      if (e && e.stageGroupKey) {
+        if (seenGroups.has(e.stageGroupKey)) continue;
+        seenGroups.add(e.stageGroupKey);
+        const leadId = state.db.stageGroups?.get(e.stageGroupKey)?.entries[0]?.id || id;
+        collapsed.push(leadId);
+      } else {
+        collapsed.push(id);
+      }
+    }
+    candidates = collapsed;
   }
   if (!candidates.length) return;
 
@@ -1482,7 +1682,13 @@ function toggleSingleEntryOverride(entryId) {
   if (!entry) return;
   const profile = ensureCardProfileMut(state.currentCardKey);
   const nextActive = !entry.linkActive;
-  profile.entryOverrides[entryId] = nextActive ? 'on' : 'off';
+  if (entry.stageGroupKey && state.db.stageGroups?.has(entry.stageGroupKey)) {
+    const group = state.db.stageGroups.get(entry.stageGroupKey);
+    profile.entryOverrides[group.key] = nextActive ? 'on' : 'off';
+    for (const gid of group.entryIds) delete profile.entryOverrides[gid];
+  } else {
+    profile.entryOverrides[entryId] = nextActive ? 'on' : 'off';
+  }
   saveSettings();
   rebuildDatabaseAndRelink();
 }
@@ -1512,28 +1718,34 @@ function makeChip(key, label, total, selected, onSelect) {
   return chip;
 }
 
-function directoryCard(entry) {
+function directoryCard(entry, lockedByAffection = false) {
   const m = state.modal;
+  const settings = getSettings();
   const main = action('wblp-dir-main', '', () => {
     rememberView();
-    showEntryById(entry.id);
+    showEntryById(entry.id, m.opener, false, '', !settings.lockAffectionSpoilers);
   });
-  const badge = labelText('wblp-lamp ' + (!entry.enabled ? 'is-disabled' :
+  const badge = labelText('wblp-lamp ' + (!entry.enabled && !entry.routedDormant ? 'is-disabled' :
     entry.strategyType === 'constant' ? 'is-constant' : 'is-selective'), '');
-  badge.title = !entry.enabled ? '世界书中已停用' : entry.strategyType === 'constant' ? '常驻蓝灯' : '触发绿灯';
-  const titleRow = block('wblp-dir-title-row', badge, labelText('wblp-dir-name', entry.display));
+  badge.title = entry.routedDormant
+    ? '受控休眠条目（由检索脚本按好感度动态调用）'
+    : (!entry.enabled ? '世界书中已停用' : entry.strategyType === 'constant' ? '常驻蓝灯' : '触发绿灯');
+  const titleText = entry.stageLabel ? `${entry.display} · ${entry.stageLabel}` : entry.display;
+  const titleRow = block('wblp-dir-title-row', badge, labelText('wblp-dir-name', titleText));
   const details = block('wblp-sources');
   if (entry.category) details.append(labelText('wblp-dir-tag', entry.category));
+  if (entry.routedDormant) details.append(labelText('wblp-dir-tag', lockedByAffection ? '好感待解锁' : '好感已解锁'));
   if (state.loadedBooks.length > 1) {
     const book = labelText('wblp-source', formatBookDisplayName(entry.bookName));
     book.title = entry.bookName;
     details.append(book);
   }
   const words = [...entry.aliases, ...entry.derivedAliases];
-  const caption = entry.linkActive ? (words.slice(0, 6).join('、') || '暂无符合字数的关键词')
-    : (entry.muteReason || '已关闭画线');
-  const sub = block('wblp-dir-sub', caption + (entry.linkActive && words.length > 6 ? ' …' : ''));
-  sub.title = entry.linkActive ? words.join('、') : caption;
+  const caption = lockedByAffection
+    ? '未达当前好感度门槛（防剧透锁定中，点击仅展示已解锁层级）'
+    : (entry.linkActive ? (words.slice(0, 6).join('、') || '暂无符合字数的关键词') : (entry.muteReason || '已关闭画线'));
+  const sub = block('wblp-dir-sub', caption + (!lockedByAffection && entry.linkActive && words.length > 6 ? ' …' : ''));
+  sub.title = (!lockedByAffection && entry.linkActive) ? words.join('、') : caption;
   const kind = classifyLoreEntry(entry);
   const icon = block('wblp-bestiary', glyph(kind));
   main.append(icon, block('wblp-dir-info', titleRow, details, sub));
@@ -1546,7 +1758,7 @@ function directoryCard(entry) {
     focusQuiet(switches[Math.min(index, switches.length - 1)] || m.bodyEl);
   });
   toggleBtn.setAttribute('aria-pressed', String(entry.linkActive));
-  toggleBtn.setAttribute('aria-label', entry.display + ' 正文画线');
+  toggleBtn.setAttribute('aria-label', titleText + ' 正文画线');
   toggleBtn.append(labelText('', '画线' + (entry.linkActive ? '开' : '关')), labelText('wblp-switch', ''));
   return block('wblp-dir-item' + (entry.linkActive ? '' : ' is-muted'), main, toggleBtn);
 }
@@ -1555,7 +1767,16 @@ function renderDirectoryView() {
   const m = state.modal;
   updateHeader();
   const { entries, stats } = state.db;
-  const profile = getCardProfile(getSettings(), state.currentCardKey);
+  const settings = getSettings();
+  const profile = getCardProfile(settings, state.currentCardKey);
+  const lockedEntryIds = new Set();
+  if (settings.lockAffectionSpoilers && state.db.stageGroups?.size) {
+    const statData = readLiveMvuStatData();
+    for (const group of state.db.stageGroups.values()) {
+      const ts = resolveStagedGroupState(group, statData, state.db.routing, true);
+      for (const le of ts.lockedEntries) lockedEntryIds.add(le.id);
+    }
+  }
   const list = block('wblp-choices');
   const result = labelText('wblp-count', '');
   result.setAttribute('role', 'status');
@@ -1578,8 +1799,9 @@ function renderDirectoryView() {
       if (m.dirFilter === 'constant' && e.strategyType !== 'constant') return false;
       if (m.dirFilter === 'selective' && e.strategyType === 'constant') return false;
       if (!q) return true;
-      return [e.fullName, e.bookName, e.category, ...e.keys, ...e.aliases, ...e.derivedAliases, e.content]
-        .some(word => word.toLowerCase().includes(q));
+      const fields = [e.fullName, e.bookName, e.category, ...e.keys, ...e.aliases, ...e.derivedAliases];
+      if (!lockedEntryIds.has(e.id)) fields.push(e.content);
+      return fields.some(word => word.toLowerCase().includes(q));
     });
     result.textContent = filtered.length + ' 条档案 · ' + stats.keywordCount + ' 个关联词';
     list.replaceChildren();
@@ -1593,7 +1815,10 @@ function renderDirectoryView() {
       const frag = document.createDocumentFragment();
       const limit = Math.min(offset ? offset + 80 : m.dirLimit, filtered.length);
       m.dirLimit = Math.max(80, limit);
-      while (offset < limit) frag.append(directoryCard(filtered[offset++]));
+      while (offset < limit) {
+        const cur = filtered[offset++];
+        frag.append(directoryCard(cur, lockedEntryIds.has(cur.id)));
+      }
       if (offset < filtered.length) {
         const next = action('wblp-toggle-btn wblp-more', '继续显示（剩余 ' + (filtered.length - offset) + ' 条）', () => {
           next.remove();
@@ -1651,10 +1876,15 @@ function renderWorldviewView() {
   const m = state.modal;
   if (!m.bodyEl) return;
 
+  const settings = getSettings();
   const identity = resolveCurrentCardIdentity();
   const summary = buildWorldviewSummary(state.db.entries, {
     userName: identity.userName,
     charName: identity.charName,
+    statData: readLiveMvuStatData(),
+    routing: state.db.routing,
+    stageGroups: state.db.stageGroups,
+    lockAffectionSpoilers: settings.lockAffectionSpoilers,
   });
 
   updateHeader();
@@ -2276,6 +2506,7 @@ function readerChoices() {
     segments('fontSize', '正文字号', { normal: '标准', large: '偏大' }),
     block('wblp-check-grid',
       flag('focusSubEntries', '合集条目聚焦单人', 'view'),
+      flag('lockAffectionSpoilers', '按好感度锁定分层档案（防剧透）', 'view'),
       flag('cleanPromptNoise', '净读隐藏脚本块', 'view'),
       flag('enableInnerLinks', '弹窗内关联词互跳', 'view')));
 }

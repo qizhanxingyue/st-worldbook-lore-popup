@@ -14,9 +14,12 @@ import {
   mergeSettings,
   normalizeRawEntry,
   buildLoreDatabase,
+  deepMergeStatData,
+  resolveStagedGroupState,
   prepareEntryContent,
   extractSubEntrySlice,
   parseEntryTitle,
+  parseStageToken,
   compareSemver,
   buildWorldviewSummary,
   formatWorldviewMarkdown,
@@ -584,4 +587,143 @@ console.log('\n=== 7. 新消息流式锁防卡死（dryRun 空跑 / #mes_stop �
   assert.match(indexSrc, /MESSAGE_RECEIVED\s*\|\|\s*['"]message_received['"]/, '应监听新消息接收事件触发强制画线与延迟补扫');
   assert.match(indexSrc, /schedulePostRenderScan\(/, '生成结束与楼层渲染事件应统一走强制直扫 + 延迟补扫管线');
   console.log('PASS: 新消息流式短租约解锁、dryRun/quiet 过滤与多阶段补扫守护校验通过。');
+}
+
+console.log('\n=== 8. 多段式分层标题、EJS getwi 受控休眠唤醒与 MVU 好感度防剧透测试 ===');
+{
+  assert.deepEqual(parseEntryTitle('角色档｜沈知夏｜01表层'), {
+    fullName: '角色档｜沈知夏｜01表层',
+    category: '角色档',
+    display: '沈知夏',
+  });
+  assert.equal(parseStageToken('01表层')?.stageOrder, 1);
+  assert.equal(parseStageToken('02中层')?.stageOrder, 2);
+  assert.equal(parseStageToken('03底层')?.stageOrder, 3);
+
+  const stagedSample = [
+    normalizeRawEntry({
+      uid: 0,
+      comment: '[InitVar]',
+      keys: [],
+      enabled: false,
+      constant: true,
+      content: JSON.stringify({
+        角色: {
+          沈知夏: { 对玩家关系: { 心防阶段: '死守分寸', 好感度: 78 } },
+        },
+        剧情: { 隐藏暗线: { 觉醒阶段: '未觉醒', 必死兜底已触发: false, 零号悬案解锁: false } },
+      }),
+    }, '法奥斯测试书', 0),
+    normalizeRawEntry({
+      uid: 20,
+      comment: '角色与好感度分层检索控制器',
+      keys: [],
+      enabled: true,
+      constant: true,
+      content: [
+        '@@preprocessing',
+        '<%',
+        "var _标准名录 = ['沈知夏', '丽芙'];",
+        "var _默认好感 = { '沈知夏': 78, '丽芙': 35 };",
+        "var _好感阈值 = { '沈知夏': [70, 88], '丽芙': [60, 80] };",
+        "var _扫描表 = [['沈知夏', ['知夏', '养姐', '归页铺']], ['丽芙', ['极昼·白鸽', '首席医官']]];",
+        "var _层后缀 = ['01表层', '02中层', '03底层'];",
+        "var text = await getwi('角色档｜' + _who + '｜' + _层后缀[0]);",
+        '%>',
+      ].join('\n'),
+    }, '法奥斯测试书', 1),
+    normalizeRawEntry({
+      uid: 301, comment: '角色档｜沈知夏｜01表层', keys: [], enabled: false, constant: false,
+      content: '# 沈知夏（表层）\n- 公开身份：归页修复铺店主。',
+    }, '法奥斯测试书', 2),
+    normalizeRawEntry({
+      uid: 302, comment: '角色档｜沈知夏｜02中层', keys: [], enabled: false, constant: false,
+      content: "<% var _gv = function(p,d){return d;}; var _st = String(_gv('角色.沈知夏.对玩家关系.心防阶段', '死守分寸')); %>\n<% if (_st === '暗流松动') { %>- 防线松动内容<% } else { %>- 死守分寸内容<% } %>",
+    }, '法奥斯测试书', 3),
+    normalizeRawEntry({
+      uid: 303, comment: '角色档｜沈知夏｜03底层', keys: [], enabled: false, constant: false,
+      content: "<% var _gv = function(p,d){return d;}; var _aw = String(_gv('剧情.隐藏暗线.觉醒阶段', '未觉醒')); %>\n<% if (_aw === '真身觉醒') { %>- 跨界真身终极剧透<% } else { %>- 未觉醒严锁内容<% } %>",
+    }, '法奥斯测试书', 4),
+    normalizeRawEntry({
+      uid: 307, comment: '角色档｜丽芙｜01表层', keys: [], enabled: false, constant: false,
+      content: '# 丽芙（表层）\n- 温和心软的首席医官。',
+    }, '法奥斯测试书', 5),
+    normalizeRawEntry({
+      uid: 308, comment: '角色档｜丽芙｜02中层', keys: [], enabled: false, constant: false,
+      content: '## 丽芙（中层）\n- 十年特勤死契机密。',
+    }, '法奥斯测试书', 6),
+    normalizeRawEntry({
+      uid: 309, comment: '角色档｜丽芙｜03底层', keys: [], enabled: false, constant: false,
+      content: '## 丽芙（底层）\n- 潜意识庇护渴望。',
+    }, '法奥斯测试书', 7),
+  ];
+
+  // 注意：默认 includeDisabled = false 下，应自动唤醒受控休眠角色档，同时不误唤醒 [InitVar]！
+  const db = buildLoreDatabase(stagedSample, { includeDisabled: false }, 'char::faos');
+  assert.equal(db.entries.some(e => e.fullName === '[InitVar]'), false, '默认不应收录停用的 [InitVar]');
+  assert.equal(db.stageGroups.size, 2, '应自动归并沈知夏与丽芙 2 组分层角色档案');
+  assert.ok(db.aliasIndex.has('沈知夏') && db.aliasIndex.has('丽芙'), '即使原生 keys 为空且条目停用，也应自动提取角色主名画线');
+  assert.ok(db.aliasIndex.has('知夏') && db.aliasIndex.has('养姐') && db.aliasIndex.has('极昼·白鸽'), '应从 EJS 控制器 _扫描表自动提取角色专属别名');
+
+  const hits = db.trie.scan('沈知夏在归页铺包扎完伤口，远处传来了极昼·白鸽的微光，丽芙走了过来。').map(h => h.alias);
+  assert.deepEqual(hits, ['沈知夏', '归页铺', '极昼·白鸽', '丽芙']);
+
+  // 验证开局好感度解锁层数（沈知夏 78 -> 2/3 层；丽芙 35 -> 1/3 层）
+  const initStat = db.routing.initStatData;
+  const szxGroup = db.stageGroups.get('stage::沈知夏');
+  const livGroup = db.stageGroups.get('stage::丽芙');
+
+  const szxInit = resolveStagedGroupState(szxGroup, initStat, db.routing, true);
+  assert.equal(szxInit.affection, 78);
+  assert.equal(szxInit.unlockedCount, 2, '沈知夏开局好感 78（阈值 70/88）应解锁 01表层 + 02中层，锁定 03底层');
+  assert.equal(szxInit.nextGate, 88);
+
+  const livInit = resolveStagedGroupState(livGroup, initStat, db.routing, true);
+  assert.equal(livInit.affection, 35);
+  assert.equal(livInit.unlockedCount, 1, '丽芙开局默认好感 35（阈值 60/80）应仅解锁 01表层');
+  assert.equal(livInit.nextGate, 60);
+
+  // 验证 MVU 好感度提升至 65 后动态解锁第 2 层，以及关闭防剧透开关时直接展示全 3 层
+  const midStat = deepMergeStatData(initStat, { 角色: { 丽芙: { 对玩家关系: { 好感度: 65 } } } });
+  assert.equal(resolveStagedGroupState(livGroup, midStat, db.routing, true).unlockedCount, 2);
+  assert.equal(resolveStagedGroupState(livGroup, initStat, db.routing, false).unlockedCount, 3, '关闭防剧透开关时应解锁全部 3 层');
+
+  // 验证零 eval 安全 EJS if/else 分支防剧透裁剪
+  const szxLayer2Clean = prepareEntryContent(szxGroup.entries[1].content, { statData: initStat, lockAffectionSpoilers: true });
+  assert.ok(szxLayer2Clean.text.includes('死守分寸内容') && !szxLayer2Clean.text.includes('防线松动内容'), '应仅展示当前命中的 EJS 分支');
+
+  const szxLayer3LockedAwaken = prepareEntryContent(szxGroup.entries[2].content, { statData: initStat, lockAffectionSpoilers: true });
+  assert.ok(szxLayer3LockedAwaken.text.includes('未觉醒严锁内容') && !szxLayer3LockedAwaken.text.includes('跨界真身终极剧透'), '未觉醒时绝不泄露真身底牌分支');
+
+  const wv = buildWorldviewSummary(db.entries, {
+    charName: '法奥斯测试',
+    statData: initStat,
+    routing: db.routing,
+    stageGroups: db.stageGroups,
+    lockAffectionSpoilers: true,
+  });
+  const charSummaryItems = wv.categories.find(c => c.key === 'character')?.items || [];
+  assert.equal(charSummaryItems.length, 2, '世界观总结应将 6 条分层条目合并为 2 位独立角色，不重复刷屏');
+  const livWv = charSummaryItems.find(i => i.title === '丽芙');
+  assert.ok(!livWv.detailText.includes('十年特勤死契机密'), '世界观总结在防剧透开启时也不应泄露未达好感的中底层机密');
+
+  // 可选：通过环境变量传入本地真实分层好感角色卡 JSON 做额外端到端核验（仓库内不硬编码本地路径）
+  if (process.env.WBLP_FAOS_CARD && fs.existsSync(process.env.WBLP_FAOS_CARD)) {
+    const card = JSON.parse(fs.readFileSync(process.env.WBLP_FAOS_CARD, 'utf8'));
+    const rawEntries = card.data.character_book.entries.map((e, i) => normalizeRawEntry(e, card.data.character_book.name, i));
+    const realDb = buildLoreDatabase(rawEntries, { includeDisabled: false }, 'char::faos_real');
+    assert.equal(realDb.stageGroups.size, 6, '《法奥斯学院》真卡应自动唤醒并归并全部 6 位分层角色');
+    for (const name of ['沈知夏', '谢知微', '丽芙', '虞晚棠', '周烬', '顾青河', '知夏', '天阙', '极昼·白鸽', '晚棠', '超维演算', '突击鹰', '法奥斯学院']) {
+      assert.ok(realDb.aliasIndex.has(name), `《法奥斯学院》真卡应自动激活关键词：${name}`);
+    }
+    const orderEntry = realDb.entries.find(e => e.fullName.includes('学区格局与明暗秩序'));
+    const orderClean = prepareEntryContent(orderEntry.content, {
+      statData: realDb.routing.initStatData,
+      lockAffectionSpoilers: true,
+    });
+    assert.ok(!orderClean.text.includes('零号未解悬案'), '《法奥斯学院》真卡开局未解锁零号悬案时不应泄露高层绝密分支');
+    console.log('PASS: 《法奥斯学院.json》真卡 26 条世界书端到端唤醒、别名提取与防剧透校验通过。');
+  }
+
+  console.log('PASS: 多段式分层标题、EJS 受控休眠自动唤醒、MVU 好感度合并与 EJS 分支防剧透全部通过。');
 }

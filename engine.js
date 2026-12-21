@@ -9,7 +9,7 @@
  */
 
 export const EXTENSION_ID = 'st-worldbook-lore-popup';
-export const EXTENSION_VERSION = '1.2.2';
+export const EXTENSION_VERSION = '1.2.3';
 
 export const MASCOT_NAMES = Object.freeze([
   '星卷法师', '银盾骑士', '森语精灵', '赤狐巫女', '观星学者', '幻彩药师',
@@ -34,6 +34,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   cleanPromptNoise: true,
   enableInnerLinks: true,
   focusSubEntries: true,
+  lockAffectionSpoilers: true,
   mascotId: 1,
   mascotRandom: false,
   orbEnabled: true,
@@ -65,7 +66,7 @@ const CATEGORY_WORDS = new Set([
 const SYSTEM_TITLE_PATTERNS = [
   // 1. 变量初始化、MVU、模板与脚本配置标题
   /^\s*\[?\s*(?:initvar|initialvariables|mvu[_\s-]*update|mvu[_\s-]*schema|mvu[_\s-]*init|stat[_\s-]*data|ejs|regex|css|style|script)\b/i,
-  /(?:变量初始化|初始变量|变量结构|变量表|变量更新|变量规则|变量说明|状态初始化|正则说明|代码块格式)/i,
+  /(?:变量初始化|初始变量|变量结构|变量列表|变量表|当前变量|状态变量|变量更新|变量规则|变量说明|状态初始化|检索控制器|分层检索|路由控制器|正则说明|代码块格式)/i,
   // 2. 支持带任意角色名前缀/序号后缀的状态栏、叙事权限、文风与扮演控制标题（如“沈知夏状态栏”“玩家设定与叙事权限”）
   /(?:状态栏|控制栏|悬浮窗|顶部栏|底部栏|叙事权限|叙事规范|叙事规则|叙事要求|叙事视角|叙事风格|叙事节奏|行文规范|文风规范|文风要求|写作规范|写作要求|写作指导|扮演规则|扮演规范|扮演要求|扮演须知|防代写|防跑偏|防神转折|防OOC|禁止代写|禁止扮演玩家|输出格式|输出规范|输出要求|回复格式|回复要求|字数要求|字数限制|系统规则|系统提示|系统指令|全局指令|全局规则|核心指令|控制指令|思维链|破限|越狱|作者的话|更新日志|食用指南|使用说明)/i,
   /\b(?:cot|ooc|jailbreak|system\s*prompt|output\s*format|format\s*rules?|writing\s*style|status\s*bar)\b/i,
@@ -154,6 +155,7 @@ export function mergeSettings(raw) {
     cleanPromptNoise: flag('cleanPromptNoise'),
     enableInnerLinks: flag('enableInnerLinks'),
     focusSubEntries: flag('focusSubEntries'),
+    lockAffectionSpoilers: flag('lockAffectionSpoilers'),
     mascotId: Number.isInteger(src.mascotId) && src.mascotId >= 1 && src.mascotId <= MASCOT_COUNT
       ? src.mascotId : DEFAULT_SETTINGS.mascotId,
     mascotRandom: flag('mascotRandom'),
@@ -219,25 +221,101 @@ export function parseExtraAliasesText(text) {
   return map;
 }
 
-/**
- * 智能拆解世界书条目标题中的分类/编号前缀
- * 兼容：
- * - `CL-01｜茶棘`、`REGION | 南侧·苍翠林苑`
- * - `[人物] 爱丽丝`、`【地点】王都`
- * - `人物：爱丽丝`、`NPC - 老杰克`（仅当冒号/短横线前是常见分类词或简短字母编号时拆分）
- */
-export function parseEntryTitle(rawTitle) {
-  const fullName = String(rawTitle || '').trim();
-  if (!fullName) return { fullName: '', category: '', display: '' };
+const CN_STAGE_DIGITS = Object.freeze({
+  '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9,
+});
 
-  // 1. 竖线分隔：`CL-01｜茶棘` 或 `地区 | 王都`
-  const pipeMatch = /^([^｜|]{1,24}?)\s*[｜|]\s*(.+)$/.exec(fullName);
-  if (pipeMatch) {
-    return {
-      fullName,
-      category: pipeMatch[1].trim(),
-      display: pipeMatch[2].trim(),
-    };
+/**
+ * 识别条目分阶段/好感度层级标签（如 `01表层`、`02中层`、`03底层`、`第二阶段`、`好感>=60`、`里设定`）
+ */
+export function parseStageToken(raw) {
+  const s = trimQuotes(String(raw || '').trim());
+  if (!s || s.length > 18) return null;
+
+  const leadNum = /^0?([1-9])\s*[-_·.]?\s*(表层|浅层|外层|表设定|公开(?:层|设定)?|初识|初期|中层|进阶|熟识|中期|过渡层?|底层|深层|核心(?:层)?|里层|终层|里设定|隐藏(?:层|设定)?|后期|阶段|层|幕|篇|档)$/.exec(s);
+  if (leadNum) {
+    return { stageLabel: s, stageOrder: Number(leadNum[1]), explicitGate: null };
+  }
+
+  const cnPhase = /^第?([一二三四五六七八九1-9])(?:阶段|层|期|幕)$/.exec(s) ||
+    /^(?:阶段|层级?|tier|stage|phase|lv\.?)\s*0?([一二三四五六七八九1-9])$/i.exec(s);
+  if (cnPhase) {
+    const tok = cnPhase[1];
+    const num = CN_STAGE_DIGITS[tok] || Number(tok);
+    if (num >= 1) return { stageLabel: s, stageOrder: num, explicitGate: null };
+  }
+
+  if (/^(?:表层|浅层|外层|表设定|公开层|公开设定|初识)$/.test(s)) {
+    return { stageLabel: s, stageOrder: 1, explicitGate: null };
+  }
+  if (/^(?:中层|进阶|熟识|过渡层)$/.test(s)) {
+    return { stageLabel: s, stageOrder: 2, explicitGate: null };
+  }
+  if (/^(?:底层|深层|核心层|里层|终层|里设定|隐藏层|隐藏设定)$/.test(s)) {
+    return { stageLabel: s, stageOrder: 3, explicitGate: null };
+  }
+
+  const favGate = /^好感(?:度)?\s*(?:>=|>|≥|=)?\s*(\d+)\+?$/.exec(s);
+  if (favGate) {
+    const gate = Number(favGate[1]);
+    return { stageLabel: s, stageOrder: 100 + gate, explicitGate: gate };
+  }
+
+  return null;
+}
+
+function splitTrailingStageFromDisplay(displayStr) {
+  const s = String(displayStr || '').trim();
+  if (!s) return { cleanDisplay: '', stage: null };
+  // 括号后缀：`沈知夏（01表层）`
+  const paren = /^(.+?)\s*[（(]([^）)\n]{2,16})[）)]$/.exec(s);
+  if (paren) {
+    const st = parseStageToken(paren[2]);
+    if (st && paren[1].trim()) return { cleanDisplay: paren[1].trim(), stage: st };
+  }
+  // 连字符/中点后缀：`沈知夏 - 01表层` / `沈知夏·02中层`
+  const dash = /^(.+?)\s*(?:-\s+|—\s*|·)\s*([^\s｜|:：]{2,16})$/.exec(s);
+  if (dash) {
+    const st = parseStageToken(dash[2]);
+    if (st && dash[1].trim()) return { cleanDisplay: dash[1].trim(), stage: st };
+  }
+  return { cleanDisplay: s, stage: null };
+}
+
+function parseEntryTitleInternal(rawTitle) {
+  const fullName = String(rawTitle || '').trim();
+  if (!fullName) return { fullName: '', category: '', display: '', stage: null };
+
+  // 1. 竖线分隔：兼容两段式 `CL-01｜茶棘` 与三段式分层标题 `角色档｜沈知夏｜01表层`
+  if (/[｜|]/.test(fullName)) {
+    const parts = fullName.split(/\s*[｜|]\s*/).map(s => s.trim()).filter(Boolean);
+    if (parts.length >= 3) {
+      const tailStage = parseStageToken(parts[parts.length - 1]);
+      if (tailStage) {
+        return {
+          fullName,
+          category: parts[0],
+          display: parts.slice(1, -1).join('｜'),
+          stage: tailStage,
+        };
+      }
+      return {
+        fullName,
+        category: parts[0],
+        display: parts.slice(1).join('｜'),
+        stage: null,
+      };
+    }
+    if (parts.length === 2) {
+      const [p0, p1] = parts;
+      const tailStage = parseStageToken(p1);
+      const p0IsCat = CATEGORY_WORDS.has(p0) || /^[A-Za-z]{1,6}[-_]?\d{1,4}$/.test(p0) || /(?:档|档案|设定|词条)$/.test(p0);
+      if (tailStage && !p0IsCat) {
+        return { fullName, category: '', display: p0, stage: tailStage };
+      }
+      const sub = splitTrailingStageFromDisplay(p1);
+      return { fullName, category: p0, display: sub.cleanDisplay, stage: sub.stage };
+    }
   }
 
   // 2. 方括号/书名号前缀：`[人物] 爱丽丝`、`【势力】拂晓`
@@ -246,7 +324,8 @@ export function parseEntryTitle(rawTitle) {
     const cat = (bracketMatch[1] || bracketMatch[2] || '').trim();
     const rest = bracketMatch[3].trim();
     if (rest) {
-      return { fullName, category: cat, display: rest };
+      const sub = splitTrailingStageFromDisplay(rest);
+      return { fullName, category: cat, display: sub.cleanDisplay, stage: sub.stage };
     }
   }
 
@@ -256,12 +335,22 @@ export function parseEntryTitle(rawTitle) {
     const prefix = colonMatch[1].trim();
     const rest = colonMatch[2].trim();
     const isCodePrefix = /^[A-Za-z]{1,6}[-_]?\d{1,4}$/.test(prefix);
-    if (rest && (CATEGORY_WORDS.has(prefix) || isCodePrefix)) {
-      return { fullName, category: prefix, display: rest };
+    if (rest && (CATEGORY_WORDS.has(prefix) || isCodePrefix || /(?:角色档|人物档)$/.test(prefix))) {
+      const sub = splitTrailingStageFromDisplay(rest);
+      return { fullName, category: prefix, display: sub.cleanDisplay, stage: sub.stage };
     }
   }
 
-  return { fullName, category: '', display: fullName };
+  const sub = splitTrailingStageFromDisplay(fullName);
+  return { fullName, category: '', display: sub.cleanDisplay, stage: sub.stage };
+}
+
+/**
+ * 智能拆解世界书条目标题中的分类/编号前缀（保持既有三字段返回结构兼容）
+ */
+export function parseEntryTitle(rawTitle) {
+  const { fullName, category, display } = parseEntryTitleInternal(rawTitle);
+  return { fullName, category, display };
 }
 
 /**
@@ -350,8 +439,9 @@ export function detectCodeOrSystemEntry(fullName, display, content) {
     return { autoMuted: false, reason: '' };
   }
 
-  // 剥离 EJS 脚本、HTML 注释和围栏代码块后，看是否还有自然语言正文
+  // 剥离 ST-Prompt-Template 头部指令（如 @@preprocessing）、EJS 脚本、HTML 注释和围栏代码块后，看是否还有自然语言正文
   const stripped = rawBody
+    .replace(/^\s*@@[a-z_][^\n]*$/gim, '')
     .replace(/<%[\s\S]*?%>/g, '')
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/```[\s\S]*?```/g, '')
@@ -440,7 +530,7 @@ export function normalizeRawEntry(raw, bookName = '当前世界书', fallbackInd
   );
   const strategyType = isConstant ? 'constant' : (isVectorized ? 'vectorized' : 'selective');
 
-  const { fullName, category, display } = parseEntryTitle(rawTitle);
+  const { fullName, category, display, stage } = parseEntryTitleInternal(rawTitle);
   const id = `${bookName}::${uid}`;
 
   return {
@@ -450,6 +540,9 @@ export function normalizeRawEntry(raw, bookName = '当前世界书', fallbackInd
     fullName: fullName || rawTitle,
     category,
     display: display || rawTitle,
+    stageLabel: stage ? stage.stageLabel : '',
+    stageOrder: stage ? stage.stageOrder : 0,
+    explicitGate: stage ? stage.explicitGate : null,
     keys,
     content,
     enabled,
@@ -478,12 +571,246 @@ function isChineseWord(word, minLen) {
 }
 
 /**
+ * 安全扫描世界书中的 `[InitVar]` 初始变量与 EJS `getwi(...)` 按需检索控制器（零 eval）：
+ * - 自动识别被启用控制器引用的休眠分层角色档（免去手动开启“收录停用条目”）；
+ * - 自动提取控制器扫描表中的角色专属别名、默认好感度与分层解锁阈值。
+ */
+export function inspectWorldbookRouting(normalizedEntries) {
+  const routing = {
+    hasGetwiController: false,
+    initStatData: null,
+    routedExactTitles: new Set(),
+    routedPrefixes: new Set(),
+    rosterNames: new Set(),
+    controllerAliases: new Map(), // charName -> string[]
+    defaultAffectionMap: new Map(), // charName -> number
+    affectionGatesMap: new Map(), // charName -> number[]
+  };
+
+  for (const item of normalizedEntries || []) {
+    if (!item) continue;
+    if (!routing.initStatData && /(?:initvar|initialvariables|初始变量|变量初始化)/i.test(item.fullName)) {
+      const parsed = tryParseWholeJson(item.content);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        routing.initStatData = parsed;
+      }
+    }
+
+    if (!item.enabled || !/\bgetwi\s*\(/.test(item.content)) continue;
+    routing.hasGetwiController = true;
+    const script = String(item.content || '');
+
+    // 1) 字面量 getwi('条目标题')
+    for (const m of script.matchAll(/\bgetwi\s*\(\s*(['"`])([^'"`\n]{1,80})\1\s*\)/g)) {
+      const t = m[2].trim();
+      if (t) routing.routedExactTitles.add(t);
+    }
+
+    // 2) 动态拼接前缀，如 `'角色档｜' + _who + '｜' + _层后缀[_li]`
+    for (const m of script.matchAll(/(['"])([^'"\n]{1,20}?[｜|:：\-])\1\s*\+/g)) {
+      const pfx = m[2].trim();
+      if (pfx) routing.routedPrefixes.add(pfx);
+    }
+
+    // 3) 角色扫描别名表：`['沈知夏', ['知夏', '养姐', ...]]`
+    for (const m of script.matchAll(/\[\s*(['"])([^'"\n]{1,24})\1\s*,\s*\[([\s\S]*?)\]\s*\]/g)) {
+      const owner = m[2].trim();
+      if (!owner) continue;
+      routing.rosterNames.add(owner);
+      const list = routing.controllerAliases.get(owner) || [];
+      for (const am of m[3].matchAll(/(['"])([^'"\n]{1,36})\1/g)) {
+        const al = am[2].trim();
+        if (al && al !== owner && !list.includes(al)) list.push(al);
+      }
+      routing.controllerAliases.set(owner, list);
+    }
+
+    // 4) 标准名录字符串数组：`var _标准名录 = ['沈知夏', '谢知微', ...]`
+    for (const m of script.matchAll(/(?:名录|角色表|人物表|roster|characters)\w*\s*=\s*\[([^\]]+)\]/gi)) {
+      for (const nm of m[1].matchAll(/(['"])([^'"\n]{1,24})\1/g)) {
+        const name = nm[2].trim();
+        if (name && !parseStageToken(name)) routing.rosterNames.add(name);
+      }
+    }
+
+    // 5) 默认好感映射：`var _默认好感 = { '沈知夏': 78, ... }`
+    for (const m of script.matchAll(/(?:默认好感|初始好感|defaultFav|initialFav|initFav)\w*\s*=\s*\{([\s\S]*?)\}/gi)) {
+      for (const kv of m[1].matchAll(/(['"])?([^\s'":,{}]+)\1\s*:\s*(-?\d+(?:\.\d+)?)/g)) {
+        const name = kv[2].trim();
+        const num = Number(kv[3]);
+        if (name && Number.isFinite(num)) routing.defaultAffectionMap.set(name, num);
+      }
+    }
+
+    // 6) 好感分层阈值映射：`var _好感阈值 = { '沈知夏': [70, 88], ... }`
+    for (const m of script.matchAll(/(?:好感阈值|解锁阈值|好感门槛|阈值|thresholds?|gates?)\w*\s*=\s*\{([\s\S]*?)\}/gi)) {
+      for (const kv of m[1].matchAll(/(['"])?([^\s'":,{}]+)\1\s*:\s*\[([^\]]+)\]/g)) {
+        const name = kv[2].trim();
+        const nums = [...kv[3].matchAll(/-?\d+(?:\.\d+)?/g)].map(x => Number(x[0])).filter(Number.isFinite);
+        if (name && nums.length) routing.affectionGatesMap.set(name, nums);
+      }
+    }
+  }
+
+  return routing;
+}
+
+function isRoutedDormantEntry(item, routing) {
+  if (!item || item.enabled || !routing || !routing.hasGetwiController) return false;
+  if (routing.routedExactTitles.has(item.fullName) || routing.routedExactTitles.has(item.display)) {
+    return true;
+  }
+  if (item.stageOrder > 0) {
+    if (routing.rosterNames.has(item.display)) return true;
+    for (const pfx of routing.routedPrefixes) {
+      if (item.fullName.startsWith(pfx)) return true;
+    }
+  }
+  return false;
+}
+
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function deepMergeStatData(baseObj, liveObj) {
+  const isPlain = v => Boolean(v && typeof v === 'object' && !Array.isArray(v));
+  if (!isPlain(baseObj) && !isPlain(liveObj)) return {};
+  if (!isPlain(baseObj)) return deepMergeStatData({}, liveObj);
+  if (!isPlain(liveObj)) return deepMergeStatData({}, baseObj);
+
+  const out = {};
+  for (const [k, v] of Object.entries(baseObj)) {
+    if (UNSAFE_OBJECT_KEYS.has(k)) continue;
+    out[k] = isPlain(v) ? deepMergeStatData({}, v) : (Array.isArray(v) ? v.slice() : v);
+  }
+  for (const [k, v] of Object.entries(liveObj)) {
+    if (UNSAFE_OBJECT_KEYS.has(k) || v === undefined) continue;
+    if (isPlain(v) && isPlain(out[k])) {
+      out[k] = deepMergeStatData(out[k], v);
+    } else if (isPlain(v)) {
+      out[k] = deepMergeStatData({}, v);
+    } else {
+      out[k] = Array.isArray(v) ? v.slice() : v;
+    }
+  }
+  return out;
+}
+
+/**
+ * 根据当前 MVU `stat_data` 与检索控制器阈值，计算某个分层角色档案组当前解锁的层数
+ */
+export function resolveStagedGroupState(group, statData = null, routing = null, lockSpoilers = true) {
+  const entries = (group && Array.isArray(group.entries)) ? group.entries : [];
+  const totalCount = entries.length;
+  if (!totalCount) {
+    return { affection: null, mindStage: '', gates: [], totalCount: 0, unlockedCount: 0, nextGate: null, unlockedEntries: [], lockedEntries: [] };
+  }
+
+  const name = group.title || entries[0].title;
+  const sd = (statData && typeof statData === 'object') ? statData : {};
+  const charPool = sd.角色 || sd.人物 || sd.NPC || sd.characters || null;
+  const charObj = (charPool && typeof charPool === 'object' && Object.prototype.hasOwnProperty.call(charPool, name))
+    ? charPool[name]
+    : (Object.prototype.hasOwnProperty.call(sd, name) && typeof sd[name] === 'object' ? sd[name] : null);
+
+  const rel = (charObj && typeof charObj === 'object')
+    ? (charObj.对玩家关系 || charObj.关系 || charObj.relationship || null)
+    : null;
+
+  const rawFavCandidates = [
+    rel && rel.好感度,
+    rel && rel.好感,
+    rel && rel.affection,
+    charObj && charObj.好感度,
+    charObj && charObj.好感,
+    sd.好感度 && typeof sd.好感度 === 'object' ? sd.好感度[name] : undefined,
+  ];
+  let affection = NaN;
+  for (const c of rawFavCandidates) {
+    if (c !== undefined && c !== null && c !== '' && Number.isFinite(Number(c))) {
+      affection = Number(c);
+      break;
+    }
+  }
+  if (!Number.isFinite(affection) && routing && routing.defaultAffectionMap && routing.defaultAffectionMap.has(name)) {
+    affection = routing.defaultAffectionMap.get(name);
+  }
+
+  const mindStage = String(
+    (rel && (rel.心防阶段 ?? rel.关系阶段 ?? rel.阶段)) ??
+    (charObj && (charObj.心防阶段 ?? charObj.关系阶段 ?? charObj.阶段)) ??
+    ''
+  ).trim();
+
+  let gates = (routing && routing.affectionGatesMap && routing.affectionGatesMap.get(name)) || null;
+  if (!gates || !gates.length) {
+    const explicit = entries.slice(1).map(e => e.explicitGate).filter(Number.isFinite);
+    if (explicit.length === totalCount - 1) {
+      gates = explicit;
+    } else {
+      gates = totalCount >= 3 ? [60, 80] : [60];
+    }
+  }
+
+  if (!lockSpoilers) {
+    return {
+      affection: Number.isFinite(affection) ? affection : null,
+      mindStage,
+      gates,
+      totalCount,
+      unlockedCount: totalCount,
+      nextGate: null,
+      unlockedEntries: entries.slice(),
+      lockedEntries: [],
+    };
+  }
+
+  let tier = 1;
+  if (Number.isFinite(affection)) {
+    for (let i = 0; i < gates.length && i < totalCount - 1; i++) {
+      if (affection >= gates[i]) tier = i + 2;
+    }
+  }
+
+  // 兼容特殊剧情态解锁（如重度背叛信念崩毁、坦承并肩、跨界隐藏暗线觉醒）
+  if (mindStage === '信念崩毁' || mindStage === '坦承并肩') {
+    tier = Math.max(tier, totalCount);
+  } else if (mindStage === '暗流松动' && totalCount >= 2) {
+    tier = Math.max(tier, 2);
+  }
+  const hiddenArc = sd.剧情 && typeof sd.剧情 === 'object' ? sd.剧情.隐藏暗线 : null;
+  if (hiddenArc && typeof hiddenArc === 'object') {
+    const deepContent = String(entries[totalCount - 1]?.content || '');
+    if (deepContent.includes('隐藏暗线')) {
+      const awaken = String(hiddenArc.觉醒阶段 || '未觉醒');
+      if (hiddenArc.必死兜底已触发 === true || (awaken && awaken !== '未觉醒')) {
+        tier = Math.max(tier, totalCount);
+      }
+    }
+  }
+
+  const unlockedCount = Math.max(1, Math.min(totalCount, tier));
+  const nextGate = unlockedCount < totalCount ? (gates[unlockedCount - 1] ?? null) : null;
+
+  return {
+    affection: Number.isFinite(affection) ? affection : null,
+    mindStage,
+    gates,
+    totalCount,
+    unlockedCount,
+    nextGate,
+    unlockedEntries: entries.slice(0, unlockedCount),
+    lockedEntries: entries.slice(unlockedCount),
+  };
+}
+
+/**
  * 根据归一化条目与当前设置构建完整档案库（Roster）和字典树（Trie）
  */
 export function buildLoreDatabase(normalizedEntries, settingsInput, cardKey = 'default') {
   const settings = mergeSettings(settingsInput);
   const profile = getCardProfile(settings, cardKey);
   const minLen = settings.minAliasLength;
+  const routing = inspectWorldbookRouting(normalizedEntries);
 
   const excludedWords = new Set([
     ...splitWordList(settings.globalExcludedWords),
@@ -502,14 +829,22 @@ export function buildLoreDatabase(normalizedEntries, settingsInput, cardKey = 'd
   for (const item of normalizedEntries || []) {
     if (!item || !item.id || entryMap.has(item.id)) continue;
 
-    // 1. 按启用状态与蓝绿灯类型筛选是否进入当前列表
-    if (!item.enabled && !settings.includeDisabled) continue;
+    // 1. 按启用状态与蓝绿灯类型筛选是否进入当前列表（被启用 EJS getwi 控制器引用的休眠分层条目自动唤醒）
+    const routedDormant = isRoutedDormantEntry(item, routing);
+    if (!item.enabled && !settings.includeDisabled && !routedDormant) continue;
     if (item.strategyType === 'constant' && !settings.includeConstant) continue;
     if (item.strategyType !== 'constant' && !settings.includeSelective) continue;
 
-    // 2. 判断智能防呆状态与用户手动覆盖开关
+    // 2. 判断智能防呆状态与用户手动覆盖开关（支持按分层角色组统一开关）
     const codeCheck = detectCodeOrSystemEntry(item.fullName, item.display, item.content);
-    const override = profile.entryOverrides[item.id] || null; // 'on' | 'off' | null
+    const titleParts = (settings.splitSlashAliases ? item.display.split(/\s*\/\s*/) : [item.display])
+      .map(s => s.trim())
+      .filter(Boolean);
+    const primaryTitle = titleParts[0] || item.display;
+    const tentativeGroupKey = item.stageOrder > 0 ? `stage::${normalizeSubjectToken(primaryTitle)}` : '';
+    const override = profile.entryOverrides[item.id] ||
+      (tentativeGroupKey ? profile.entryOverrides[tentativeGroupKey] : null) ||
+      null; // 'on' | 'off' | null
     let linkActive = true;
     let muteReason = '';
 
@@ -524,12 +859,7 @@ export function buildLoreDatabase(normalizedEntries, settingsInput, cardKey = 'd
       muteReason = codeCheck.reason;
     }
 
-    // 3. 收集候选关键词（标题、/ 拆分、世界书触发词、单卡自定义额外别名）
-    const titleParts = (settings.splitSlashAliases ? item.display.split(/\s*\/\s*/) : [item.display])
-      .map(s => s.trim())
-      .filter(Boolean);
-    const primaryTitle = titleParts[0] || item.display;
-
+    // 3. 收集候选关键词（标题、/ 拆分、世界书触发词、EJS 控制器扫描表别名、单卡自定义额外别名）
     const candidateAliases = new Set();
     if (settings.useEntryTitle) {
       for (const part of titleParts) {
@@ -547,6 +877,13 @@ export function buildLoreDatabase(normalizedEntries, settingsInput, cardKey = 'd
       }
     }
 
+    if (settings.useEntryKeys || settings.useEntryTitle) {
+      const ctrlAliases = routing.controllerAliases.get(primaryTitle) || routing.controllerAliases.get(item.display) || [];
+      for (const ca of ctrlAliases) {
+        if (isValidKeyword(ca, minLen, excludedWords)) candidateAliases.add(ca);
+      }
+    }
+
     // 匹配单卡手动额外别名（支持填完整标题或去前缀后的显示标题）
     const manualExtras = [
       ...(extraAliasesMap.get(item.fullName) || []),
@@ -559,6 +896,8 @@ export function buildLoreDatabase(normalizedEntries, settingsInput, cardKey = 'd
 
     const record = {
       ...item,
+      routedDormant,
+      stageGroupKey: '',
       title: primaryTitle,
       parts: titleParts,
       aliases: [...candidateAliases],
@@ -580,19 +919,55 @@ export function buildLoreDatabase(normalizedEntries, settingsInput, cardKey = 'd
     }
   }
 
-  // 4. 西幻/译名中间点首段简称（如“克莱恩·莫雷蒂” -> “克莱恩”），撞上已有正式别名则自动避让
-  if (settings.deriveDotPrefixAlias && settings.useEntryTitle) {
+  // 3b. 归并同名多层级/多好感阶段条目（如 `角色档｜沈知夏｜01表层/02中层/03底层`）
+  const rawBuckets = new Map();
+  for (const record of entries) {
+    if (record.stageOrder > 0 && !record.autoMuted) {
+      const gKey = `stage::${normalizeSubjectToken(record.title)}`;
+      if (!rawBuckets.has(gKey)) rawBuckets.set(gKey, []);
+      rawBuckets.get(gKey).push(record);
+    }
+  }
+  const stageGroups = new Map();
+  for (const [gKey, list] of rawBuckets) {
+    if (list.length < 2) continue;
+    list.sort((a, b) => (a.stageOrder - b.stageOrder) || (a.order - b.order));
+    for (const rec of list) rec.stageGroupKey = gKey;
+    stageGroups.set(gKey, {
+      key: gKey,
+      title: list[0].title,
+      category: list[0].category || '',
+      bookName: list[0].bookName,
+      entryIds: list.map(r => r.id),
+      entries: list,
+    });
+  }
+
+  // 4. 西幻/译名中间点首段简称（如“克莱恩·莫雷蒂” -> “克莱恩”）与空触发词冒号主词（如“法奥斯学院：世界总纲” -> “法奥斯学院”）
+  if (settings.useEntryTitle) {
     for (const record of entries) {
       if (!record.linkActive) continue;
-      for (const part of record.parts) {
-        const cleanPart = trimQuotes(part);
-        const dotIdx = cleanPart.indexOf('·');
-        if (dotIdx <= 0) continue;
-        const prefix = cleanPart.slice(0, dotIdx).trim();
-        if (!isValidKeyword(prefix, minLen, excludedWords)) continue;
-        if (record.aliases.includes(prefix)) continue;
-        if (directAliases.has(prefix)) continue;
-        record.derivedAliases.push(prefix);
+      if (settings.deriveDotPrefixAlias) {
+        for (const part of record.parts) {
+          const cleanPart = trimQuotes(part);
+          const dotIdx = cleanPart.indexOf('·');
+          if (dotIdx <= 0) continue;
+          const prefix = cleanPart.slice(0, dotIdx).trim();
+          if (!isValidKeyword(prefix, minLen, excludedWords)) continue;
+          if (record.aliases.includes(prefix)) continue;
+          if (directAliases.has(prefix)) continue;
+          record.derivedAliases.push(prefix);
+        }
+      }
+      if ((!record.keys || !record.keys.length) && !record.stageOrder) {
+        const colonIdx = record.title.search(/[:：]/);
+        if (colonIdx >= 2 && colonIdx <= 12) {
+          const head = trimQuotes(record.title.slice(0, colonIdx).trim());
+          if (head && !CATEGORY_WORDS.has(head) && isValidKeyword(head, minLen, excludedWords) &&
+              !record.aliases.includes(head) && !record.derivedAliases.includes(head)) {
+            record.derivedAliases.push(head);
+          }
+        }
       }
     }
   }
@@ -638,6 +1013,8 @@ export function buildLoreDatabase(normalizedEntries, settingsInput, cardKey = 'd
   return {
     entries,
     entryMap,
+    stageGroups,
+    routing,
     aliasIndex,
     trie,
     stats: {
@@ -891,13 +1268,331 @@ export function formatJsonLoreToMarkdown(parsed) {
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+function readStatPath(statData, rawPath, fallbackVal = undefined) {
+  if (!statData || typeof statData !== 'object') return fallbackVal;
+  let cleanPath = String(rawPath || '').trim();
+  if (cleanPath.startsWith('stat_data.')) cleanPath = cleanPath.slice('stat_data.'.length);
+  if (!cleanPath) return fallbackVal;
+
+  let cur = statData;
+  for (const seg of cleanPath.split('.')) {
+    if (!seg || UNSAFE_OBJECT_KEYS.has(seg)) return fallbackVal;
+    if (!cur || typeof cur !== 'object' || !Object.prototype.hasOwnProperty.call(cur, seg)) {
+      return fallbackVal;
+    }
+    cur = cur[seg];
+  }
+  return (cur === undefined || cur === null || cur === '') ? fallbackVal : cur;
+}
+
+function stripOuterParens(expr) {
+  let s = String(expr || '').trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    let depth = 0;
+    let inQuote = '';
+    let wrapsAll = true;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (inQuote) {
+        if (ch === '\\') { i++; continue; }
+        if (ch === inQuote) inQuote = '';
+        continue;
+      }
+      if (ch === '"' || ch === "'") { inQuote = ch; continue; }
+      if (ch === '(') depth++;
+      else if (ch === ')') {
+        depth--;
+        if (depth === 0 && i < s.length - 1) {
+          wrapsAll = false;
+          break;
+        }
+      }
+    }
+    if (!wrapsAll || depth !== 0) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function splitTopLevelByToken(expr, token) {
+  const s = String(expr || '');
+  const out = [];
+  let depth = 0;
+  let inQuote = '';
+  let last = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inQuote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === inQuote) inQuote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") { inQuote = ch; continue; }
+    if (ch === '(' || ch === '[') { depth++; continue; }
+    if (ch === ')' || ch === ']') { if (depth > 0) depth--; continue; }
+    if (depth === 0 && s.startsWith(token, i)) {
+      out.push(s.slice(last, i));
+      i += token.length - 1;
+      last = i + 1;
+    }
+  }
+  out.push(s.slice(last));
+  return out;
+}
+
+function findTopLevelComparison(expr) {
+  const s = String(expr || '');
+  const ops = ['===', '!==', '>=', '<=', '==', '!=', '>', '<'];
+  let depth = 0;
+  let inQuote = '';
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inQuote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === inQuote) inQuote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") { inQuote = ch; continue; }
+    if (ch === '(' || ch === '[') { depth++; continue; }
+    if (ch === ')' || ch === ']') { if (depth > 0) depth--; continue; }
+    if (depth === 0) {
+      for (const op of ops) {
+        if (s.startsWith(op, i)) {
+          // 避免把 => 误判成 >= 或 >
+          if (op === '>' && i > 0 && s[i - 1] === '=') continue;
+          return { op, lhs: s.slice(0, i).trim(), rhs: s.slice(i + op.length).trim() };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function evalSafeValueExpr(rawExpr, env, statData) {
+  const s = stripOuterParens(rawExpr);
+  if (!s) return undefined;
+
+  if ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith('"') && s.endsWith('"'))) {
+    return s.slice(1, -1).replace(/\\(['"\\])/g, '$1');
+  }
+  if (s === 'true') return true;
+  if (s === 'false') return false;
+  if (s === 'null') return null;
+  if (s === 'undefined') return undefined;
+  if (s === 'NaN') return NaN;
+  if (/^-?\d+(?:\.\d+)?$/.test(s)) return Number(s);
+
+  const finiteTernary = /^Number\.isFinite\(\s*([^)]+)\s*\)\s*\?\s*([^:]+)\s*:\s*([\s\S]+)$/.exec(s);
+  if (finiteTernary) {
+    const probe = evalSafeValueExpr(finiteTernary[1], env, statData);
+    return Number.isFinite(probe)
+      ? evalSafeValueExpr(finiteTernary[2], env, statData)
+      : evalSafeValueExpr(finiteTernary[3], env, statData);
+  }
+
+  const castMatch = /^(String|Number|Boolean)\(([\s\S]+)\)$/.exec(s);
+  if (castMatch && stripOuterParens(s.slice(castMatch[1].length)) !== s.slice(castMatch[1].length)) {
+    const inner = evalSafeValueExpr(castMatch[2], env, statData);
+    if (castMatch[1] === 'String') return String(inner ?? '');
+    if (castMatch[1] === 'Number') return Number(inner);
+    return Boolean(inner);
+  }
+
+  const gvMatch = /^([A-Za-z_$][\w$]*)\(\s*(['"])([^'"\n]+)\2\s*(?:,\s*([\s\S]+))?\)$/.exec(s);
+  if (gvMatch && (gvMatch[1] === 'getvar' || /gv$/i.test(gvMatch[1]))) {
+    const fallback = gvMatch[4] !== undefined ? evalSafeValueExpr(gvMatch[4], env, statData) : undefined;
+    return readStatPath(statData, gvMatch[3], fallback);
+  }
+
+  if (/^[A-Za-z_$\u4e00-\u9fff][\w$\u4e00-\u9fff]*$/.test(s)) {
+    return env.has(s) ? env.get(s) : undefined;
+  }
+
+  if (s.includes('||') || s.includes('&&') || s.startsWith('!') || findTopLevelComparison(s)) {
+    return evalSafeBoolExpr(s, env, statData);
+  }
+
+  return undefined;
+}
+
+function evalSafeBoolExpr(rawExpr, env, statData) {
+  const s = stripOuterParens(rawExpr);
+  if (!s) return false;
+
+  const orParts = splitTopLevelByToken(s, '||');
+  if (orParts.length > 1) {
+    return orParts.some(part => evalSafeBoolExpr(part, env, statData));
+  }
+
+  const andParts = splitTopLevelByToken(s, '&&');
+  if (andParts.length > 1) {
+    return andParts.every(part => evalSafeBoolExpr(part, env, statData));
+  }
+
+  if (s.startsWith('!')) {
+    return !evalSafeBoolExpr(s.slice(1), env, statData);
+  }
+
+  const cmp = findTopLevelComparison(s);
+  if (cmp) {
+    const l = evalSafeValueExpr(cmp.lhs, env, statData);
+    const r = evalSafeValueExpr(cmp.rhs, env, statData);
+    switch (cmp.op) {
+      case '===': return l === r;
+      case '!==': return l !== r;
+      case '==': return l == r; // eslint-disable-line eqeqeq
+      case '!=': return l != r; // eslint-disable-line eqeqeq
+      case '>=': return Number(l) >= Number(r);
+      case '<=': return Number(l) <= Number(r);
+      case '>': return Number(l) > Number(r);
+      case '<': return Number(l) < Number(r);
+      default: return false;
+    }
+  }
+
+  return Boolean(evalSafeValueExpr(s, env, statData));
+}
+
+function stripJsFunctionBlocks(code) {
+  let src = String(code || '');
+  const re = /\bfunction\s*[A-Za-z_$0-9]*\s*\([^)]*\)\s*\{/g;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    const braceStart = m.index + m[0].length - 1;
+    let depth = 0;
+    let inQuote = '';
+    let endIdx = -1;
+    for (let i = braceStart; i < src.length; i++) {
+      const ch = src[i];
+      if (inQuote) {
+        if (ch === '\\') { i++; continue; }
+        if (ch === inQuote) inQuote = '';
+        continue;
+      }
+      if (ch === '"' || ch === "'") { inQuote = ch; continue; }
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) { endIdx = i; break; }
+      }
+    }
+    if (endIdx === -1) break;
+    src = src.slice(0, m.index) + '0' + src.slice(endIdx + 1);
+    re.lastIndex = m.index + 1;
+  }
+  return src;
+}
+
+function populateSafeEjsEnv(code, env, statData) {
+  const withoutComments = String(code || '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '');
+  const withoutFns = stripJsFunctionBlocks(withoutComments);
+  const stmts = splitTopLevelByToken(withoutFns, ';');
+
+  for (const rawStmt of stmts) {
+    const stmt = rawStmt.trim();
+    if (!stmt || stmt.includes('typeof getvar')) continue;
+
+    const assign = /^(?:var|let|const)\s+([A-Za-z_$\u4e00-\u9fff][\w$\u4e00-\u9fff]*)\s*=\s*([\s\S]+)$/.exec(stmt) ||
+      /^([A-Za-z_$\u4e00-\u9fff][\w$\u4e00-\u9fff]*)\s*=\s*([\s\S]+)$/.exec(stmt);
+    if (assign) {
+      const val = evalSafeValueExpr(assign[2], env, statData);
+      env.set(assign[1], val);
+      continue;
+    }
+
+    const guard = /^if\s*\(([\s\S]+?)\)\s*([A-Za-z_$\u4e00-\u9fff][\w$\u4e00-\u9fff]*)\s*=\s*([\s\S]+)$/.exec(stmt);
+    if (guard) {
+      if (evalSafeBoolExpr(guard[1], env, statData)) {
+        env.set(guard[2], evalSafeValueExpr(guard[3], env, statData));
+      }
+    }
+  }
+}
+
 /**
- * 替换基础酒馆宏并按设置清洗世界书正文中的模板/XML标签噪声（支持 JSON 设定可读化排版）
+ * 零 eval 安全裁剪 EJS `<% if (...) { %> ... <% } else { %> ... <% } %>` 剧情分支，防止同时倾倒互斥结局与隐藏底牌
+ */
+export function resolveEjsTemplate(rawText, statData = null, lockSpoilers = true) {
+  const src = String(rawText || '');
+  if (!src.includes('<%')) {
+    return { text: src, hasEjsConditional: false };
+  }
+  const hasConditional = /<%[-_=]?\s*(?:if\s*\(|\}\s*else\b)/.test(src);
+  if (!hasConditional || !lockSpoilers) {
+    return {
+      text: src.replace(/<%[\s\S]*?%>/g, ''),
+      hasEjsConditional: hasConditional,
+    };
+  }
+
+  const env = new Map();
+  const stack = [];
+  const isActive = () => (stack.length === 0 ? true : stack[stack.length - 1].active);
+  const out = [];
+
+  const tagRe = /<%[-_=]?([\s\S]*?)%>/g;
+  let last = 0;
+  let m;
+  while ((m = tagRe.exec(src)) !== null) {
+    if (m.index > last && isActive()) {
+      out.push(src.slice(last, m.index));
+    }
+    const code = m[1].trim();
+    const elseIfMatch = /^\}\s*else\s+if\s*\(([\s\S]+)\)\s*\{\s*$/.exec(code);
+    const elseMatch = !elseIfMatch && /^\}\s*else\s*\{\s*$/.exec(code);
+    const ifMatch = !elseIfMatch && !elseMatch && /^if\s*\(([\s\S]+)\)\s*\{\s*$/.exec(code);
+    const closeMatch = !ifMatch && /^\}\s*$/.exec(code);
+
+    if (elseIfMatch) {
+      if (stack.length) {
+        const top = stack[stack.length - 1];
+        if (!top.parentActive || top.branchTaken) {
+          top.active = false;
+        } else {
+          const ok = evalSafeBoolExpr(elseIfMatch[1], env, statData);
+          top.active = ok;
+          if (ok) top.branchTaken = true;
+        }
+      }
+    } else if (elseMatch) {
+      if (stack.length) {
+        const top = stack[stack.length - 1];
+        top.active = top.parentActive && !top.branchTaken;
+        top.branchTaken = true;
+      }
+    } else if (ifMatch) {
+      const pActive = isActive();
+      const ok = pActive ? evalSafeBoolExpr(ifMatch[1], env, statData) : false;
+      stack.push({ parentActive: pActive, branchTaken: ok, active: pActive && ok });
+    } else if (closeMatch) {
+      if (stack.length) stack.pop();
+    } else if (isActive()) {
+      populateSafeEjsEnv(code, env, statData);
+    }
+
+    last = m.index + m[0].length;
+  }
+
+  if (last < src.length && isActive()) {
+    out.push(src.slice(last));
+  }
+
+  return {
+    text: out.join(''),
+    hasEjsConditional: true,
+  };
+}
+
+/**
+ * 替换基础酒馆宏并按设置清洗世界书正文中的模板/XML标签噪声（支持 JSON 设定可读化排版与 EJS 条件分支防剧透裁剪）
  */
 export function prepareEntryContent(rawContent, options = {}) {
   const user = options.userName || '你';
   const charName = options.charName || '角色';
   const cleanNoise = options.cleanPromptNoise !== false;
+  const lockSpoilers = options.lockAffectionSpoilers !== false;
 
   const macroReplaced = String(rawContent || '')
     .replace(/\r\n?/g, '\n')
@@ -906,12 +1601,13 @@ export function prepareEntryContent(rawContent, options = {}) {
 
   const rawTrimmed = macroReplaced.trim();
   if (!cleanNoise) {
-    return { text: rawTrimmed, hasCleanedDiff: false, rawText: rawTrimmed };
+    return { text: rawTrimmed, hasCleanedDiff: false, hasEjsConditional: false, rawText: rawTrimmed };
   }
 
-  let cleaned = macroReplaced
-    // 移除 EJS 模板逻辑块
-    .replace(/<%[\s\S]*?%>/g, '')
+  const ejsResolved = resolveEjsTemplate(macroReplaced, options.statData || null, lockSpoilers);
+  let cleaned = ejsResolved.text
+    // 移除 ST-Prompt-Template 顶部预处理指令行（如 @@preprocessing）
+    .replace(/^\s*@@[a-z_][^\n]*$/gim, '')
     // 移除 HTML 注释
     .replace(/<!--[\s\S]*?-->/g, '');
 
@@ -924,6 +1620,7 @@ export function prepareEntryContent(rawContent, options = {}) {
         text: formatted,
         rawText: rawTrimmed,
         hasCleanedDiff: formatted !== rawTrimmed,
+        hasEjsConditional: ejsResolved.hasEjsConditional,
       };
     }
   }
@@ -961,6 +1658,7 @@ export function prepareEntryContent(rawContent, options = {}) {
     text: cleaned,
     rawText: rawTrimmed,
     hasCleanedDiff: cleaned !== rawTrimmed,
+    hasEjsConditional: ejsResolved.hasEjsConditional,
   };
 }
 
@@ -1468,13 +2166,13 @@ export function classifyLoreEntry(entry, cleanedText = '') {
     species_item: 0,
   };
 
-  // 1. 标题显式分类前缀（高权重）
+  // 1. 标题显式分类前缀（高权重，兼容“角色档”“地点档案”等后缀）
   if (cat) {
-    if (/^(?:人物|角色|女主|男主|配角|核心人物|主要人物|重要人物|npc)$/i.test(cat)) scores.character += 9;
-    else if (/^(?:地点|地区|区域|场景|地图|地名|建筑|据点|地理|region)$/i.test(cat)) scores.geography += 9;
-    else if (/^(?:势力|组织|阵营|宗门|家族|门派|国家|城邦|教会|公会|军团)$/i.test(cat)) scores.faction += 9;
-    else if (/^(?:世界观|背景|历史|纪元|法则|体系|事件|传闻)$/i.test(cat)) scores.world += 9;
-    else if (/^(?:种族|怪物|魔物|生物|龙种|灵兽|物品|道具|武器|装备|法宝|奇物|材料|技能|能力|魔法|功法|招式|神通)$/i.test(cat)) scores.species_item += 9;
+    if (/^(?:人物|角色|女主|男主|配角|核心人物|主要人物|重要人物|npc)(?:档|档案|设定|卡|志|录)?$/i.test(cat)) scores.character += 9;
+    else if (/^(?:地点|地区|区域|场景|地图|地名|建筑|据点|地理|region)(?:档|档案|设定|志|录)?$/i.test(cat)) scores.geography += 9;
+    else if (/^(?:势力|组织|阵营|宗门|家族|门派|国家|城邦|教会|公会|军团)(?:档|档案|设定|志|录)?$/i.test(cat)) scores.faction += 9;
+    else if (/^(?:世界观|背景|历史|纪元|法则|体系|事件|传闻)(?:档|档案|设定|志|录)?$/i.test(cat)) scores.world += 9;
+    else if (/^(?:种族|怪物|魔物|生物|龙种|灵兽|物品|道具|武器|装备|法宝|奇物|材料|技能|能力|魔法|功法|招式|神通)(?:档|档案|设定|志|录)?$/i.test(cat)) scores.species_item += 9;
   }
 
   // 2. 条目标题关键词（次高权重）
@@ -1639,11 +2337,15 @@ export function extractBriefSummary(cleanedText, entryTitle = '') {
 }
 
 /**
- * 汇总当前数据库中的所有世界观条目，生成分类后的简明版与详细版数据（零 AI、毫秒级）
+ * 汇总当前数据库中的所有世界观条目，生成分类后的简明版与详细版数据（零 AI、毫秒级，支持按当前好感度合并分层角色防剧透）
  */
 export function buildWorldviewSummary(entries, options = {}) {
   const userName = options.userName || '你';
   const charName = options.charName || '角色';
+  const statData = options.statData || null;
+  const routing = options.routing || null;
+  const lockSpoilers = options.lockAffectionSpoilers !== false;
+  const stageGroups = options.stageGroups instanceof Map ? options.stageGroups : null;
 
   const buckets = new Map();
   for (const c of WORLDVIEW_CATEGORIES) {
@@ -1657,6 +2359,7 @@ export function buildWorldviewSummary(entries, options = {}) {
 
   let includedCount = 0;
   let excludedSystemCount = 0;
+  const seenStageGroups = new Set();
 
   for (const entry of entries || []) {
     if (!entry) continue;
@@ -1666,10 +2369,61 @@ export function buildWorldviewSummary(entries, options = {}) {
       continue;
     }
 
+    // 若属于多层级好感度角色组，合并当前已解锁层级为单张人物卡，避免重复 3 次或剧透未解锁深层设定
+    if (entry.stageGroupKey && stageGroups && stageGroups.has(entry.stageGroupKey)) {
+      if (seenStageGroups.has(entry.stageGroupKey)) continue;
+      seenStageGroups.add(entry.stageGroupKey);
+
+      const group = stageGroups.get(entry.stageGroupKey);
+      const tierState = resolveStagedGroupState(group, statData, routing, lockSpoilers);
+      const layerBodies = [];
+      for (const layerEntry of tierState.unlockedEntries) {
+        const prep = prepareEntryContent(layerEntry.content, {
+          userName,
+          charName,
+          cleanPromptNoise: true,
+          statData,
+          lockAffectionSpoilers: lockSpoilers,
+        });
+        const cleanedLayer = stripRoleplayMetaLines(prep.text);
+        if (cleanedLayer && cleanedLayer.length >= 3) layerBodies.push(cleanedLayer);
+      }
+      const combinedBody = layerBodies.join('\n\n---\n\n').trim();
+      if (!combinedBody) {
+        excludedSystemCount++;
+        continue;
+      }
+
+      const lead = tierState.unlockedEntries[0] || entry;
+      const categoryKey = classifyLoreEntry(lead, combinedBody);
+      const brief = extractBriefSummary(layerBodies[0] || combinedBody, group.title);
+      const keywords = [...new Set([...(lead.parts || []).slice(1), ...(lead.aliases || []), ...(lead.derivedAliases || [])])]
+        .filter(w => w && w !== group.title && w !== lead.display)
+        .slice(0, 5);
+
+      (buckets.get(categoryKey) || buckets.get('other')).items.push({
+        id: lead.id,
+        stageGroupKey: group.key,
+        title: group.title,
+        fullName: group.title,
+        bookName: group.bookName,
+        originCategory: group.category || '',
+        strategyType: lead.strategyType,
+        categoryKey,
+        keywords,
+        brief,
+        detailText: combinedBody,
+      });
+      includedCount++;
+      continue;
+    }
+
     const prepared = prepareEntryContent(entry.content, {
       userName,
       charName,
       cleanPromptNoise: true,
+      statData,
+      lockAffectionSpoilers: lockSpoilers,
     });
     const cleanBody = stripRoleplayMetaLines(prepared.text);
     if (!cleanBody || cleanBody.length < 3) {
