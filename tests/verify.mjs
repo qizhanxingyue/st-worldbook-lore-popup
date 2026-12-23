@@ -14,6 +14,7 @@ import {
   mergeSettings,
   normalizeRawEntry,
   buildLoreDatabase,
+  trimQuotes,
   extractNonEmptyStatData,
   extractLiveStatDataFromChat,
   deepMergeStatData,
@@ -875,4 +876,117 @@ console.log('\n=== 10. v1.2.5 插件总开关（双入口同步 / 后台休眠�
   assert.match(cssSrc, /\.wblp-power-bar/, 'style.css 应提供双端总开关状态卡片样式');
 
   console.log('PASS: v1.2.5 插件总开关与悬浮小人休眠态契约校验通过。');
+}
+
+console.log('\n=== 11. v1.2.6 蓝灯空触发词大合集、YAML 多角色/街区档案、日语译名空格衍生与主描述兜底校验 ===');
+{
+  // 1) 成对括号修剪与含换行标题清洗
+  assert.equal(trimQuotes('周边地图（选开）'), '周边地图（选开）', '半边括号后缀不应被削去右括号');
+  assert.equal(trimQuotes('（选开）'), '选开');
+  assert.deepEqual(parseEntryTitle('【工作人员】恶劣\n的性格和你'), {
+    fullName: '【工作人员】恶劣的性格和你',
+    category: '工作人员',
+    display: '恶劣的性格和你',
+  });
+
+  // 2) 蓝灯空 keys 合集（模拟《CTE战队》主要角色 / 对手战队 / 世界观城市 / 周边地图 / 协议静默）
+  const compositeEntries = [
+    normalizeRawEntry({
+      uid: 1,
+      comment: '主要角色1',
+      keys: [],
+      constant: true,
+      enabled: true,
+      content: `<AI所扮演的主要角色1>\n### 魏月华\n- 信息：总教练\n- 性格：成熟稳重\n- 扮演重点：严禁无故发火\n### 魏星泽\n- 信息：辅助选手\n- 性格：阳光开朗`,
+    }, '战队设定集', 0),
+    normalizeRawEntry({
+      uid: 2,
+      comment: 'NPC角色（选开）',
+      keys: [],
+      constant: true,
+      enabled: true,
+      content: `### FOG战队\n总部位置：琅京\n成员简介：\n- 裴止：总教练，完美主义\n### LYNX战队\n总部位置：深州\n成员简介：\n林曜：总教练，理性冷静\n许嘉然：队长，ADC`,
+    }, '战队设定集', 1),
+    normalizeRawEntry({
+      uid: 3,
+      comment: '世界观背景',
+      keys: [],
+      constant: true,
+      enabled: true,
+      content: `## 重要城市：\n- 京港：国际化大都市。\n- 琅京：金融与地产重镇。\n## 重要集团：\n- 万城娱乐：国内头部娱乐电竞集团。\n- 盛世天瑞：头部金融集团。`,
+    }, '战队设定集', 2),
+    normalizeRawEntry({
+      uid: 4,
+      comment: '⚠️特殊助理《情感边界与职业尊重》协议（by小辞）',
+      keys: [],
+      constant: true,
+      enabled: true,
+      content: `<AI输出核心规范之《情感边界与职业尊重》协议>\n- AI必须严格遵守以下准则`,
+    }, '战队设定集', 3),
+  ];
+
+  const cteDb = buildLoreDatabase(compositeEntries, {}, 'char::cte_mock');
+  assert.equal(cteDb.entryMap.get('战队设定集::4').linkActive, false, '带 <AI输出核心规范之...> 头部的协议条目应自动静默');
+  for (const kw of ['魏月华', '魏星泽', 'FOG战队', 'LYNX战队', '裴止', '林曜', '许嘉然', '京港', '琅京', '万城娱乐', '盛世天瑞']) {
+    assert.ok(cteDb.aliasIndex.has(kw), `合集正文应自动提取子角色/子战队/子地点关键词：${kw}`);
+  }
+  assert.ok(!cteDb.aliasIndex.has('扮演重点') && !cteDb.aliasIndex.has('总部位置'), '属性字段名绝不应误提取为正文关键词');
+
+  // 验证无项目符号的 "林曜：总教练..." 单人切片
+  const npcPrep = prepareEntryContent(compositeEntries[1].content, { cleanPromptNoise: true });
+  const linSlice = extractSubEntrySlice(npcPrep.text, '林曜', 'NPC角色（选开）');
+  assert.equal(linSlice.matched, true);
+  assert.ok(linSlice.sliceText.includes('林曜：总教练') && !linSlice.sliceText.includes('裴止'), '无前导符号角色词条应能精准单人切片');
+
+  // 3) YAML 多角色与街区档案（模拟《桐生 泽》日语空格姓名衍生、中文排版与前置 - id: 切片）
+  const yamlEntries = [
+    normalizeRawEntry({
+      uid: '__char_desc__',
+      comment: '[角色档案] 桐生 泽',
+      keys: ['桐生泽'],
+      constant: true,
+      enabled: true,
+      content: `<character_card>\nbasic_info:\nname: 桐生 泽\nage: 24岁\noccupation:\n- 时尚男模与演员\n</character_card>`,
+    }, '角色主描述', 0),
+    normalizeRawEntry({
+      uid: 10,
+      comment: '【工作人员】恶劣\n的性格和你',
+      keys: ['工作人员', '助理'],
+      constant: false,
+      enabled: true,
+      content: `<恶劣的性格和你>\nwork_npcs:\n- id: 专属经纪人\nname: 佐藤 健一\nage: 38岁\nrole: 首席经纪人\nstory_hooks:\n- 掌握备用门禁\n- id: 御用造型总监\n  name: 高桥 理惠\n  age: 34岁\n  role: 特邀视觉总监\n  appearance: 酒红短发\n  story_hooks:\n    - 经手私服采购\ndynamic_staff_protocol:\nrule: 可按通告自然生成新人员\n</恶劣的性格和你>`,
+    }, '日语都市书', 1),
+    normalizeRawEntry({
+      uid: 11,
+      comment: '【地区】世界的哪个角落有你',
+      keys: ['城市'],
+      constant: false,
+      enabled: true,
+      content: `city_districts:\n· district_title: 1. 港区·南青山与表参道\n  brief_intro: 东京时尚心脏。\n  shops_and_landmarks:\n  · 【栖息地】南青山顶层复式公寓。\n· district_title: 4. 中目黑与天王洲湾岸\n  brief_intro: 摄影棚与录制基地集中。\n  shops_and_landmarks:\n  · 【工作】天王洲第一摄影棚。`,
+    }, '日语都市书', 2),
+  ];
+
+  const ksDb = buildLoreDatabase(yamlEntries, {}, 'char::ks_mock');
+  for (const kw of ['桐生 泽', '桐生泽', '佐藤 健一', '佐藤健一', '高桥 理惠', '高桥理惠', '南青山', '表参道', '中目黑', '天王洲湾岸', '天王洲']) {
+    assert.ok(ksDb.aliasIndex.has(kw), `YAML 档案应自动提取并衍生紧凑关键词：${kw}`);
+  }
+
+  const staffPrep = prepareEntryContent(yamlEntries[1].content, { cleanPromptNoise: true });
+  assert.ok(staffPrep.text.includes('**外貌特征**：酒红短发'), 'YAML 英文属性键应自动转换为可读中文字段');
+  const takahashiSlice = extractSubEntrySlice(staffPrep.text, '高桥理惠', '恶劣的性格和你');
+  assert.equal(takahashiSlice.matched, true);
+  assert.ok(
+    takahashiSlice.sliceText.includes('御用造型总监') &&
+    takahashiSlice.sliceText.includes('经手私服采购') &&
+    !takahashiSlice.sliceText.includes('佐藤') &&
+    !takahashiSlice.sliceText.includes('可按通告自然生成'),
+    '点击紧凑译名“高桥理惠”应包含前置身份定位与剧情线索，且不含相邻角色或尾部规则',
+  );
+
+  const distPrep = prepareEntryContent(yamlEntries[2].content, { cleanPromptNoise: true });
+  const distSlice = extractSubEntrySlice(distPrep.text, '天王洲', '世界的哪个角落有你');
+  assert.equal(distSlice.matched, true);
+  assert.ok(distSlice.sliceText.includes('天王洲第一摄影棚') && !distSlice.sliceText.includes('南青山顶层复式公寓'), '点击派生核心地名“天王洲”应精准切出对应街区');
+
+  console.log('PASS: v1.2.6 蓝灯合集提词、YAML 排版切片、日语译名空格衍生与主描述兜底全部通过。');
 }

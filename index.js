@@ -62,7 +62,8 @@ const state = {
   currentCardLabel: '未选择角色',
   loadedBooks: [],
   rawEntries: [],
-  bookCache: new Map(), // bookName -> rawEntry[]
+  bookCache: new Map(),     // bookName -> rawEntry[]
+  charDeepCache: new Map(), // avatar -> deepCharObj | null
   db: {
     entries: [],
     entryMap: new Map(),
@@ -453,9 +454,7 @@ async function fetchWorldbookRawEntries(bookName, useCache = true) {
   return [];
 }
 
-function readEmbeddedCharacterBookFallback(ctx) {
-  if (!ctx || !Array.isArray(ctx.characters) || ctx.characterId === undefined) return null;
-  const ch = ctx.characters[ctx.characterId];
+function extractCharacterBookFromCharObj(ch) {
   const cb = ch && ch.data && ch.data.character_book;
   if (!cb || !cb.entries) return null;
   const entries = Array.isArray(cb.entries)
@@ -466,6 +465,38 @@ function readEmbeddedCharacterBookFallback(ctx) {
     bookName: cb.name || `${ch.name || '角色'}内置世界书`,
     entries,
   };
+}
+
+function readEmbeddedCharacterBookFallback(ctx) {
+  if (!ctx || !Array.isArray(ctx.characters) || ctx.characterId === undefined) return null;
+  return extractCharacterBookFromCharObj(ctx.characters[ctx.characterId]);
+}
+
+async function fetchDeepCharacterFallback(ctx, useCache = true) {
+  if (!ctx || ctx.groupId || !Array.isArray(ctx.characters) || ctx.characterId === undefined) return null;
+  const ch = ctx.characters[ctx.characterId];
+  const avatar = ch && typeof ch.avatar === 'string' ? ch.avatar.trim() : '';
+  if (!avatar) return null;
+  if (useCache && state.charDeepCache.has(avatar)) {
+    return state.charDeepCache.get(avatar);
+  }
+  const epoch = state.reloadSeq;
+  try {
+    const resp = await fetch('/api/characters/get', {
+      signal: state.abort?.signal,
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ avatar_url: avatar }),
+    });
+    if (resp.ok) {
+      const deep = await resp.json();
+      if (deep && typeof deep === 'object') {
+        if (epoch === state.reloadSeq) state.charDeepCache.set(avatar, deep);
+        return deep;
+      }
+    }
+  } catch {}
+  return null;
 }
 
 function createEmptyDb() {
@@ -491,7 +522,10 @@ function isLinkingActive(settings = getSettings()) {
 async function reloadWorldbooks(clearCache = false) {
   if (!state.running) return;
   const seq = ++state.reloadSeq;
-  if (clearCache) state.bookCache.clear();
+  if (clearCache) {
+    state.bookCache.clear();
+    state.charDeepCache.clear();
+  }
 
   const settings = getSettings();
   const identity = resolveCurrentCardIdentity();
@@ -525,15 +559,59 @@ async function reloadWorldbooks(clearCache = false) {
     }
   }
 
-  // 若外部世界书一本书都没读到，且勾选了角色主世界书，则回退读取角色卡内置的 character_book
-  if (!normalized.length && settings.sources?.charPrimary) {
-    const embedded = readEmbeddedCharacterBookFallback(getSTContext());
+  // 若勾选了角色主书但外部世界书未读到主书（如导入 PNG 卡时未勾选单独导入世界书），依次从内存 character_book 与 /api/characters/get 深读兜底
+  const ctx = getSTContext();
+  const hasPrimaryLoaded = loadedBooks.some(b => String(b.roleLabel || '').includes('主书'));
+  let deepCharObj = null;
+  if (!hasPrimaryLoaded && settings.sources?.charPrimary) {
+    let embedded = readEmbeddedCharacterBookFallback(ctx);
+    if (!embedded) {
+      deepCharObj = await fetchDeepCharacterFallback(ctx, !clearCache);
+      if (seq !== state.reloadSeq || !state.running) return;
+      embedded = extractCharacterBookFromCharObj(deepCharObj);
+    }
     if (embedded) {
       loadedBooks.push({ name: embedded.bookName, roleLabel: '卡片内置', count: embedded.entries.length });
       embedded.entries.forEach((raw, idx) => {
         const item = normalizeRawEntry(raw, embedded.bookName, idx);
         if (item) normalized.push(item);
       });
+    }
+  }
+
+  // 可选：当单人角色卡将主角完整档案写在角色主描述（description）而非世界书中时，自动补充一条主角设定档案
+  if (settings.includeCharDescription !== false && ctx && !ctx.groupId && Array.isArray(ctx.characters) && ctx.characterId !== undefined) {
+    const ch = ctx.characters[ctx.characterId];
+    let desc = String(ch?.data?.description ?? ch?.description ?? '').trim();
+    if (!desc && ch?.avatar && !deepCharObj) {
+      deepCharObj = await fetchDeepCharacterFallback(ctx, !clearCache);
+      if (seq !== state.reloadSeq || !state.running) return;
+    }
+    if (!desc && deepCharObj) {
+      desc = String(deepCharObj?.data?.description ?? deepCharObj?.description ?? '').trim();
+    }
+    const cleanCharName = trimQuotes(String(identity.charName || '').trim());
+    const compactCharName = cleanCharName.replace(/\s+/g, '');
+    if (desc.length >= 40 && cleanCharName && cleanCharName !== '角色') {
+      const targetNorms = new Set([cleanCharName.toLowerCase(), compactCharName.toLowerCase()].filter(Boolean));
+      const alreadyCovered = normalized.some(e => {
+        if (!e || !e.enabled) return false;
+        const names = [e.display, e.fullName, ...(e.keys || [])].map(x => trimQuotes(String(x || '')).replace(/\s+/g, '').toLowerCase());
+        return names.some(n => targetNorms.has(n));
+      });
+      if (!alreadyCovered) {
+        const extraKeys = (compactCharName && compactCharName !== cleanCharName) ? [compactCharName] : [];
+        const descEntry = normalizeRawEntry({
+          uid: '__char_desc__',
+          comment: `[角色档案] ${cleanCharName}`,
+          keys: extraKeys,
+          constant: true,
+          enabled: true,
+          content: desc,
+          order: -10,
+        }, '角色主描述', -1);
+        if (descEntry) normalized.unshift(descEntry);
+      }
     }
   }
 
@@ -1359,6 +1437,10 @@ function buildSelfSliceTokens(focusAlias, slice) {
   if (slice) {
     add(slice.shortTitle);
     add(slice.subTitle);
+    const cleanSub = String(slice.subTitle || '').replace(/^\s*\(?[0-9一二三四五六七八九十]+\)?[.、)）]\s*/, '');
+    for (const seg of cleanSub.split(/[·\/｜|与和&＆、]/)) {
+      if (seg && seg.trim().length >= 2) add(seg);
+    }
     for (const m of String(slice.subTitle || '').matchAll(/[「『“"（(]([^」』”"）)\n]{1,24})[」』”"）)]/g)) {
       add(m[1]);
     }
@@ -2540,6 +2622,7 @@ async function setPluginEnabled(nextEnabled) {
     unwrapAllLinks();
     state.processedTexts = new WeakSet();
     state.bookCache.clear();
+    state.charDeepCache.clear();
     state.loadedBooks = [];
     state.rawEntries = [];
     state.db = createEmptyDb();
@@ -2761,6 +2844,7 @@ function renderSettings() {
       ['includeConstant','常驻蓝灯'], ['includeSelective','触发绿灯'],
       ['includeDisabled','收录停用条目'], ['autoMuteCodeEntries','自动静默系统规则'],
       ['useEntryTitle','匹配标题'], ['useEntryKeys','匹配触发词'],
+      ['extractSubEntriesFromBody','提取合集内子角色与地点'], ['includeCharDescription','收录角色主描述档案'],
       ['splitSlashAliases','按斜杠拆分别名'], ['deriveDotPrefixAlias','取译名中点前的简称'],
     ].map(([k, name]) => flag(k, name, 'index'))),
     ui('label', 'wblp-field', '最短匹配字数', min),
@@ -3033,8 +3117,8 @@ function schedulePostRenderScan(messageId = null, clearStreaming = true) {
   }
   scanTargetOrRecent(messageId, true);
   clearPostRenderTimers();
-  // 在 120ms 与 420ms 后各做一次轻量补扫，兼容正则美化、思维链折叠或 MVU 在生成结束后异步重绘消息 DOM
-  for (const delay of [120, 420]) {
+  // 在 120ms、420ms 与 950ms 后各做一次轻量补扫，兼容正则美化、状态栏/音乐 iframe 挂载或 MVU 在生成结束后异步重绘消息 DOM
+  for (const delay of [120, 420, 950]) {
     const t = setTimeout(() => {
       state.timers.delete(t);
       const idx = state.postRenderTimers.indexOf(t);
@@ -3157,6 +3241,7 @@ function stopRuntime(removeSettingsPanel = true) {
   state.orb = null;
   state.editTimer = null;
   state.bookCache.clear();
+  state.charDeepCache.clear();
   state.streamingUntil = 0;
   state.stEventsBound = false;
   clearPostRenderTimers();
@@ -3244,6 +3329,7 @@ export function onDisable() {
 
 export async function onClean() {
   state.bookCache.clear();
+  state.charDeepCache.clear();
   const ctx = getSTContext();
   if (ctx && ctx.extensionSettings && ctx.extensionSettings[EXTENSION_ID]) {
     ctx.extensionSettings[EXTENSION_ID] = mergeSettings(DEFAULT_SETTINGS);

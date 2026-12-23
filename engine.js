@@ -9,7 +9,7 @@
  */
 
 export const EXTENSION_ID = 'st-worldbook-lore-popup';
-export const EXTENSION_VERSION = '1.2.5';
+export const EXTENSION_VERSION = '1.2.6';
 
 export const MASCOT_NAMES = Object.freeze([
   '星卷法师', '银盾骑士', '森语精灵', '赤狐巫女', '观星学者', '幻彩药师',
@@ -25,6 +25,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   includeDisabled: false,
   useEntryTitle: true,
   useEntryKeys: true,
+  extractSubEntriesFromBody: true,
+  includeCharDescription: true,
   splitSlashAliases: true,
   deriveDotPrefixAlias: true,
   autoMuteCodeEntries: true,
@@ -67,10 +69,12 @@ const CATEGORY_WORDS = new Set([
 const SYSTEM_TITLE_PATTERNS = [
   // 1. 变量初始化、MVU、模板与脚本配置标题
   /^\s*\[?\s*(?:initvar|initialvariables|mvu[_\s-]*update|mvu[_\s-]*schema|mvu[_\s-]*init|stat[_\s-]*data|ejs|regex|css|style|script)\b/i,
+  /^[\[【][^\]】]*(?:mvu|muv|cot|initvar)[^\]】]*[\]】]/i,
   /(?:变量初始化|初始变量|变量结构|变量列表|变量表|当前变量|状态变量|变量更新|变量规则|变量说明|状态初始化|检索控制器|分层检索|路由控制器|正则说明|代码块格式)/i,
-  // 2. 支持带任意角色名前缀/序号后缀的状态栏、叙事权限、文风与扮演控制标题（如“沈知夏状态栏”“玩家设定与叙事权限”）
-  /(?:状态栏|控制栏|悬浮窗|顶部栏|底部栏|叙事权限|叙事规范|叙事规则|叙事要求|叙事视角|叙事风格|叙事节奏|行文规范|文风规范|文风要求|写作规范|写作要求|写作指导|扮演规则|扮演规范|扮演要求|扮演须知|防代写|防跑偏|防神转折|防OOC|禁止代写|禁止扮演玩家|输出格式|输出规范|输出要求|回复格式|回复要求|字数要求|字数限制|系统规则|系统提示|系统指令|全局指令|全局规则|核心指令|控制指令|思维链|破限|越狱|作者的话|更新日志|食用指南|使用说明)/i,
+  // 2. 支持带任意角色名前缀/序号后缀的状态栏、叙事权限、文风与扮演限制协议标题
+  /(?:状态栏|控制栏|悬浮窗|顶部栏|底部栏|叙事权限|叙事规范|叙事规则|叙事要求|叙事视角|叙事风格|叙事节奏|行文规范|文风规范|文风要求|群像文风|需自缝|写作规范|写作要求|写作指导|扮演规则|扮演规范|扮演要求|扮演须知|人机限制|基础限制|自定义限制|防代写|防跑偏|防神转折|防OOC|防占有|防洗白|防白给|端水大师|共存规范|好感度规范|好感规范|思考过程|正文开始前自检|禁止代写|禁止扮演玩家|输出格式|输出规范|输出要求|回复格式|回复要求|字数要求|字数限制|系统规则|系统提示|系统指令|全局指令|全局规则|核心指令|控制指令|思维链|破限|越狱|作者的话|更新日志|食用指南|使用说明)/i,
   /\b(?:cot|ooc|jailbreak|system\s*prompt|output\s*format|format\s*rules?|writing\s*style|status\s*bar)\b/i,
+  /^(?:top|bottom\d*|改\s*[·.\-_]\s*bottom\d*)(?:$|\s*[（(])/i,
   // 3. 单纯以通用控制词命名的条目（整词匹配，避免误伤“魔法规则”等世界观词条）
   /^(?:规则|格式|指令|提示词|文风|视角|人称|权限|注意事项|补充说明|prompt|rules?|instructions?|guidelines?)$/i,
 ];
@@ -155,6 +159,8 @@ export function mergeSettings(raw) {
     ...src,
     pluginEnabled: flag('pluginEnabled'),
     enabled: flag('enabled'),
+    extractSubEntriesFromBody: flag('extractSubEntriesFromBody'),
+    includeCharDescription: flag('includeCharDescription'),
     cleanPromptNoise: flag('cleanPromptNoise'),
     enableInnerLinks: flag('enableInnerLinks'),
     focusSubEntries: flag('focusSubEntries'),
@@ -190,8 +196,31 @@ export function getCardProfile(settings, cardKey) {
   };
 }
 
+function trimPairedOuterQuotes(str) {
+  let s = String(str || '').trim();
+  const pairs = [
+    ['「', '」'], ['『', '』'], ['【', '】'], ['〖', '〗'], ['《', '》'],
+    ['“', '”'], ['（', '）'], ['(', ')'], ['[', ']'], ['"', '"'], ["'", "'"],
+  ];
+  let changed = true;
+  while (changed && s.length >= 2) {
+    changed = false;
+    for (const [open, close] of pairs) {
+      if (s.startsWith(open) && s.endsWith(close)) {
+        const inner = s.slice(open.length, s.length - close.length);
+        if (open === close || !inner.includes(close)) {
+          s = inner.trim();
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+  return s;
+}
+
 export function trimQuotes(str) {
-  return String(str || '').replace(/^[“”"'「『【《（(]+|[“”"'」』】》）)]+$/g, '').trim();
+  return trimPairedOuterQuotes(str);
 }
 
 export function splitWordList(text) {
@@ -285,8 +314,15 @@ function splitTrailingStageFromDisplay(displayStr) {
   return { cleanDisplay: s, stage: null };
 }
 
+function normalizeSingleLineTitle(rawTitle) {
+  return String(rawTitle || '')
+    .replace(/([A-Za-z0-9])\s*[\r\n]+\s*([A-Za-z0-9])/g, '$1 $2')
+    .replace(/\s*[\r\n\t]+\s*/g, '')
+    .trim();
+}
+
 function parseEntryTitleInternal(rawTitle) {
-  const fullName = String(rawTitle || '').trim();
+  const fullName = normalizeSingleLineTitle(rawTitle);
   if (!fullName) return { fullName: '', category: '', display: '', stage: null };
 
   // 1. 竖线分隔：兼容两段式 `CL-01｜茶棘` 与三段式分层标题 `角色档｜沈知夏｜01表层`
@@ -431,6 +467,13 @@ export function detectCodeOrSystemEntry(fullName, display, content) {
   const rawBody = String(content || '').trim();
   if (!rawBody) {
     return { autoMuted: true, reason: '条目正文为空' };
+  }
+
+  const head260 = rawBody.slice(0, 260);
+  if (/<(?:AI输出核心规范|顶部状态栏输出规范|[^>\n]{0,24}状态栏输出规范|正文开始前自检)/i.test(head260) ||
+      /【MVU更新规则】/i.test(head260) ||
+      (/<UpdateVariable>/i.test(rawBody) && /<JSONPatch>/i.test(rawBody))) {
+    return { autoMuted: true, reason: '状态栏或系统规则条目' };
   }
 
   // 若正文是 JSON，区分“纯状态数值初始化表”与“JSON 格式人物/世界观设定”
@@ -936,6 +979,14 @@ export function buildLoreDatabase(normalizedEntries, settingsInput, cardKey = 'd
       if (isValidKeyword(extra, minLen, excludedWords)) candidateAliases.add(extra);
     }
 
+    // 日语/译名汉字间带空格的标题或触发词自动衍生无空格写法（如 "桐生 泽" -> "桐生泽"）
+    for (const existing of [...candidateAliases]) {
+      if (/^[\u4e00-\u9fff]{1,5}(?:\s+[\u4e00-\u9fff]{1,5})+$/.test(existing)) {
+        const compact = existing.replace(/\s+/g, '');
+        if (isValidKeyword(compact, minLen, excludedWords)) candidateAliases.add(compact);
+      }
+    }
+
     const record = {
       ...item,
       routedDormant,
@@ -1010,6 +1061,33 @@ export function buildLoreDatabase(normalizedEntries, settingsInput, cardKey = 'd
             record.derivedAliases.push(head);
           }
         }
+      }
+    }
+  }
+
+  // 4b. 合集条目正文内嵌子角色 / 子战队 / 子地点自动提词（一级小标题/name 字段优先于二级列表项，避免跨条目重复撞名）
+  if (settings.extractSubEntriesFromBody !== false) {
+    const primarySubClaimed = new Set();
+    const extractedPerEntry = [];
+    for (const record of entries) {
+      if (!record.linkActive || record.autoMuted || record.stageOrder > 0 || record.uid === '__char_desc__') continue;
+      if (/^(?:user|玩家|\{\{user\}\})/i.test(record.fullName) || /^<\s*\{\{user\}\}身份认知\s*>/i.test(record.content.trim())) {
+        continue;
+      }
+      const { primary, secondary } = extractCompositeSubAliases(record, minLen, excludedWords);
+      for (const sw of primary) {
+        if (!directAliases.has(sw)) primarySubClaimed.add(sw);
+      }
+      extractedPerEntry.push({ record, primary, secondary });
+    }
+    for (const { record, primary, secondary } of extractedPerEntry) {
+      for (const sw of primary) {
+        if (record.aliases.includes(sw) || record.derivedAliases.includes(sw) || directAliases.has(sw)) continue;
+        record.derivedAliases.push(sw);
+      }
+      for (const sw of secondary) {
+        if (record.aliases.includes(sw) || record.derivedAliases.includes(sw) || directAliases.has(sw) || primarySubClaimed.has(sw)) continue;
+        record.derivedAliases.push(sw);
       }
     }
   }
@@ -1823,8 +1901,119 @@ export function resolveEjsTemplate(rawText, statData = null, lockSpoilers = true
   };
 }
 
+const YAML_SECTION_LABELS = Object.freeze({
+  basic_info: '基本档案',
+  family_background: '家庭背景',
+  family_assets_and_status: '家族资产与地位',
+  real_estate_and_residences: '私宅与产业',
+  industry_influence: '行业影响力',
+  family_atmosphere: '家庭氛围',
+  upbringing_logic: '成长环境',
+  family_members: '家族成员',
+  family_story_hooks: '家族剧情线索',
+  active_girlfriends: '往来女友档案',
+  work_npcs: '职场与业内人物',
+  city_districts: '城市与街区分布',
+  shops_and_landmarks: '地标与店铺',
+  sawa_hangouts_and_activities: '日常动线与活动',
+  location_story_rules: '区域叙事规则',
+  dynamic_staff_protocol: '动态人员规则',
+  career_overview: '事业概况',
+  modeling_and_fashion_work: '时尚与模特工作',
+  main_battleground: '核心阵地',
+  professional_ability: '专业能力',
+  studio_behavior_details: '片场作风',
+  acting_and_film_set: '影视与剧组表现',
+  repertoire_and_style: '戏路与风格',
+  the_acting_paradox: '演技反差',
+  on_set_tyranny: '片场做派',
+  entourage_and_staff: '随行团队',
+  personal_assistants: '贴身助理日常',
+  fandom_and_public_relations: '粉丝与舆论生态',
+  public_persona: '公众营业形象',
+  black_material_immunity: '黑料免疫机制',
+  work_and_girlfriends_overlap: '工作与私生活交集',
+  backstage_habits: '后台习惯',
+  hidden_inner_traits: '深层隐秘特质',
+  death_illiteracy: '生死认知',
+  trigger_conditions: '触发条件',
+});
+
+const YAML_FIELD_LABELS = Object.freeze({
+  name: '姓名',
+  fullname: '全名',
+  id: '身份定位',
+  age: '年龄',
+  gender: '性别',
+  sex: '性别',
+  nationality: '国籍',
+  birthplace: '出生地',
+  occupation: '职业',
+  role: '职务与定位',
+  social_status: '社会地位',
+  overview: '概述',
+  upbringing_impact: '成长影响',
+  origin: '渊源',
+  core_vibe: '核心氛围',
+  core_rule: '核心准则',
+  no_physical_intimacy_rule: '亲密边界',
+  positioning: '行业定位',
+  agency_status: '事务所地位',
+  industry_paradox: '业内反差',
+  appearance: '外貌特征',
+  personality: '性格特点',
+  char_attitude_to_her: '角色对其态度',
+  char_attitude_to_him: '角色对其态度',
+  her_attitude_to_char: '对方态度',
+  his_attitude_to_char: '对方态度',
+  story_hooks: '剧情线索',
+  brief_intro: '区域简介',
+  hard_requirement: '前置条件',
+  forbidden_shortcuts: '禁忌捷径',
+});
+
+function formatYamlStyleLoreLine(rawLine) {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return rawLine;
+
+  // 街区标题：`· district_title: 1. 港区·南青山与表参道` -> `### 1. 港区·南青山与表参道`
+  const dist = /^(?:[-*•·]\s*)?(?:district_title|area_title)\s*:\s*(.+)$/i.exec(trimmed);
+  if (dist) {
+    return `### ${dist[1].trim()}`;
+  }
+
+  // 单独占一行的 YAML 分节键：`active_girlfriends:` / `story_hooks:`
+  const secOnly = /^(?:[-*•·]\s*)?([a-z][a-z0-9_]{1,38})\s*:$/.exec(trimmed);
+  if (secOnly) {
+    const key = secOnly[1].toLowerCase();
+    const label = YAML_SECTION_LABELS[key] || YAML_FIELD_LABELS[key] || XML_SECTION_LABELS[key] || JSON_KEY_LABELS[key];
+    if (label) {
+      const indentLen = rawLine.match(/^\s*/)[0].length;
+      return indentLen >= 4 ? `**${label}**：` : `【${label}】`;
+    }
+  }
+
+  // 键值行：`- name: 白石凛` / `appearance: 酒红短发...`
+  const kv = /^(?:[-*•·]\s*)?([a-z][a-z0-9_]{1,38})\s*:\s+(.+)$/.exec(trimmed);
+  if (kv) {
+    const key = kv[1].toLowerCase();
+    const label = YAML_FIELD_LABELS[key] || XML_SECTION_LABELS[key] || JSON_KEY_LABELS[key];
+    if (label) {
+      return `- **${label}**：${kv[2].trim()}`;
+    }
+  }
+
+  // 中点列表项：`· 【栖息地】南青山顶层复式公寓` -> `- 【栖息地】南青山顶层复式公寓`
+  const midDotBullet = /^·\s+(.+)$/.exec(trimmed);
+  if (midDotBullet) {
+    return `- ${midDotBullet[1]}`;
+  }
+
+  return rawLine;
+}
+
 /**
- * 替换基础酒馆宏并按设置清洗世界书正文中的模板/XML标签噪声（支持 JSON 设定可读化排版与 EJS 条件分支防剧透裁剪）
+ * 替换基础酒馆宏并按设置清洗世界书正文中的模板/XML标签噪声（支持 JSON/YAML 设定可读化排版与 EJS 条件分支防剧透裁剪）
  */
 export function prepareEntryContent(rawContent, options = {}) {
   const user = options.userName || '你';
@@ -1863,14 +2052,20 @@ export function prepareEntryContent(rawContent, options = {}) {
     }
   }
 
-  // 处理单独占一行的 XML/伪标签，将外层空壳剥离、字段标签转为可读小节标题
+  // 处理单独占一行的 XML/伪标签与已知 YAML 英文结构键，将外层空壳剥离、字段标签转为可读中文标题
+  let inCodeFence = false;
   const lines = cleaned.split('\n').map(line => {
     const trimmed = line.trim();
+    if (trimmed.startsWith('```')) {
+      inCodeFence = !inCodeFence;
+      return line;
+    }
+    if (inCodeFence) return line;
     const openOnly = /^<([A-Za-z\u4e00-\u9fff][\w\u4e00-\u9fff.-]{0,30})>$/.exec(trimmed);
     if (openOnly) {
       const tag = openOnly[1];
       const lower = tag.toLowerCase();
-      if (XML_WRAPPER_TAGS.has(lower)) return '';
+      if (XML_WRAPPER_TAGS.has(lower) || lower === 'character_card') return '';
       if (XML_SECTION_LABELS[lower]) return `【${XML_SECTION_LABELS[lower]}】`;
       if (/^[\u4e00-\u9fff]+$/.test(tag)) return `【${tag}】`;
       return `【${tag.replace(/_/g, ' ')}】`;
@@ -1886,7 +2081,7 @@ export function prepareEntryContent(rawContent, options = {}) {
       const label = XML_SECTION_LABELS[lower] || rawTag;
       return `**${label}**：${inlinePair[2].trim()}`;
     }
-    return line;
+    return formatYamlStyleLoreLine(line);
   });
 
   cleaned = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -1919,10 +2114,176 @@ const ATTRIBUTE_FIELD_NAMES = new Set([
   '缓冲区', '特产', '资源', '人口', '驻军', '防务', '统治者', '领主', '首领', '领袖', '总部', '据点', '下辖', '宗旨',
   '规则', '运作规则', '特性', '特征', '效果', '副作用', '材质', '产地', '危险度', '警戒度', '习性',
   '备注', '补充', '补充记录', '注意事项', '注', '说明', '其他', '轶事', '轶事与细节',
+  '信息', '基本信息', '扮演重点', '扮演要点', '习惯爱好', '称呼习惯', '家庭状况', '其他补充',
+  'NSFW补充', 'NSWF补充', 'NSFW设定', '总部位置', '实力排名', '成员简介',
+  '国籍', '出生地', '身份定位', '职务与定位', '社会地位', '成长影响', '渊源', '核心氛围',
+  '核心准则', '亲密边界', '角色对其态度', '对方态度', '剧情线索', '区域简介', '地标与店铺', '日常动线与活动',
 ]);
 
-const ATTRIBUTE_FIELD_EN_RE = /^(?:age|gender|sex|height|weight|race|role|class|title|aliases?|affiliation|appearance|outfit|clothing|personality|weapons?|equipment|abilities|skills|background|history|relationships?|likes|dislikes|weakness|secrets?|quotes?|speech|tone|location|terrain|climate|notes?|trivia|overview|description|profile)$/i;
+const ATTRIBUTE_FIELD_EN_RE = /^(?:id|age|gender|sex|height|weight|race|nationality|birthplace|occupation|social_status|role|class|title|aliases?|affiliation|appearance|outfit|clothing|personality|weapons?|equipment|abilities|skills|background|history|relationships?|likes|dislikes|weakness|secrets?|quotes?|speech|tone|location|terrain|climate|notes?|trivia|overview|description|profile|story_hooks|brief_intro|shops_and_landmarks|sawa_hangouts_and_activities|char_attitude_to_her|char_attitude_to_him|her_attitude_to_char|his_attitude_to_char|upbringing_impact|core_rule|no_physical_intimacy_rule)$/i;
 const NAME_STARTER_LABEL_RE = /^(?:姓名|全名|本名|真名|名字|名称|角色名?|人物名?|代号|称呼|name|fullname)$/i;
+
+const GENERIC_HEADING_NOISE_RE = /(?:总览|概览|简介|速览|背景|设定|规则|规范|协议|协定|安排|流程|说明|须知|注意|事项|补充|总结|目录|列表|清单|关系|构造|布局|体系|格局|秩序|基调|生态|阶段|层级|条件|要求|限制|格式|示例|日常|训练|赛事|全球|区域|由来|融合|时代|现实|边界|结算|风貌|学区|评级|问题|准则|原则|习惯|重点|特点|特征|外貌|性格|经历|能力|装备|台词|人际|认知|自检|思考|权限|视角|文风|状态栏|^第[一二三四五六七八九十百0-9]+[章节部分层楼条项阶段幕篇]|^(?:first|second|third|fourth|fifth|sixth|\d+(?:st|nd|rd|th))\s+floor$)/i;
+const ENTITY_LIST_SECTION_RE = /(?:城市|城邦|地点|地区|地标|街区|地图|建筑|景点|店铺|集团|公司|企业|财阀|势力|组织|宗门|门派|家族|战队|公会|成员|人物|角色|人员|选手|名单|名录)/i;
+const COMPOSITE_CATALOG_TITLE_RE = /(?:地图|地理|地点|地区|街区|角色|人物|npc|成员|战队|势力|组织|名录|图鉴|合集|女友|家人|工作人员)/i;
+
+function extractEntityNameFromHeading(rawHead) {
+  const h = String(rawHead || '').replace(/\*\*|`/g, '').trim();
+  if (!h || /[:：。！？!?]$/.test(h) || /\{\{|[<>]/.test(h)) return null;
+  const noNum = h.replace(/^\s*\(?[0-9一二三四五六七八九十]+\)?[.、)）]\s*/, '').trim();
+  const core = trimQuotes(noNum.replace(/\s*[（(][^）)\n]{1,28}[）)]\s*$/, '').trim());
+  if (!core || core.length < 2) return null;
+  if (/[\u4e00-\u9fff]/.test(core)) {
+    if (core.length > 10) return null;
+  } else if (core.length > 18 || /\s/.test(core)) {
+    return null;
+  }
+  if (isAttributeFieldLabel(core) || isNameStarterLabel(core) || GENERIC_HEADING_NOISE_RE.test(core)) {
+    return null;
+  }
+  return core;
+}
+
+function extractGlossaryEntityKey(rawKey) {
+  const k = String(rawKey || '').replace(/^\*\*|\*\*$/g, '').trim();
+  if (!k || k.length < 2 || k.length > 10) return null;
+  if (/[“”"'「」『』【】《》（）()×、，,。！？!?\{\}<>]/.test(k)) return null;
+  if (/(?:与|及|或|的)/.test(k)) return null;
+  if (!/[\u4e00-\u9fff]/.test(k)) return null;
+  if (isAttributeFieldLabel(k) || isNameStarterLabel(k) || GENERIC_HEADING_NOISE_RE.test(k)) return null;
+  if (/(?:公开|绑定|共建|工程|适配装|装备|缓冲|兜底|位置|排名|补丁|描述|信息素|名称|成员|作用|时间|地点|安排|模式|状态|效果|加成|惩罚|阶段|分支|结局|选项|好感|补充|设定|重点|爱好|状况|能力|技巧)$/.test(k)) {
+    return null;
+  }
+  return k;
+}
+
+function extractCompositeSubAliases(item, minLen, excludedWords) {
+  const primaryOut = new Set();
+  const secondaryOut = new Set();
+  if (!item || !item.content || item.stageOrder > 0) return { primary: [], secondary: [] };
+  if (/^(?:nsfw|瑟瑟|床戏|肉戏|h设定|r18)$/i.test(item.category || '') || /\bnsfw\b/i.test(item.fullName || '')) {
+    return { primary: [], secondary: [] };
+  }
+
+  const cleaned = String(item.content)
+    .replace(/\r\n?/g, '\n')
+    .replace(/<%[\s\S]*?%>/g, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/```[\s\S]*?```/g, '');
+
+  const addCandidateTo = (targetSet, raw) => {
+    const base = trimQuotes(String(raw || '').replace(/\*\*|`/g, '').trim());
+    if (!base) return;
+    if (isValidKeyword(base, minLen, excludedWords)) targetSet.add(base);
+    if (/^[\u4e00-\u9fff]{1,5}(?:\s+[\u4e00-\u9fff]{1,5})+$/.test(base)) {
+      const compact = base.replace(/\s+/g, '');
+      if (isValidKeyword(compact, minLen, excludedWords)) targetSet.add(compact);
+    }
+  };
+  const addPrimary = raw => addCandidateTo(primaryOut, raw);
+  const addSecondary = raw => addCandidateTo(secondaryOut, raw);
+
+  const lines = cleaned.split('\n');
+  const mdByLevel = new Map();
+  const catalogGlossaryHits = [];
+  const sectionGlossaryHits = [];
+  let currentSectionIsEntityList = false;
+  const entryIsCatalog = COMPOSITE_CATALOG_TITLE_RE.test(item.fullName || '') ||
+    COMPOSITE_CATALOG_TITLE_RE.test(item.category || '');
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    // 1) 显式 name / 姓名 字段（如 YAML `- name: 白石凛`、`name: 高桥 理惠`）
+    const nameMatch = /^\s*(?:[-*•·]\s*)?\*{0,2}(?:name|fullname|姓名|全名|本名|角色名|人物名)\*{0,2}\s*[:：]\s*(.+)$/i.exec(rawLine);
+    if (nameMatch) {
+      let val = nameMatch[1].split(/[；;，,\n]/)[0].trim();
+      val = val.replace(/\s*[（(][^）)\n]{1,36}[）)]\s*$/, '').trim();
+      if (val && !val.includes('{{') && val.length <= 24 && !GENERIC_HEADING_NOISE_RE.test(val)) {
+        addPrimary(val);
+      }
+      continue;
+    }
+
+    // 2) 显式街区/区域标题字段（如 `· district_title: 1. 港区·南青山与表参道`）
+    const distMatch = /^\s*(?:[-*•·]\s*)?\*{0,2}(?:district_title|area_title|location_name|place_name|街区名|区域名|地区名)\*{0,2}\s*[:：]\s*(.+)$/i.exec(rawLine);
+    if (distMatch) {
+      let val = distMatch[1].replace(/^\s*\(?[0-9一二三四五六七八九十]+\)?[.、)）]\s*/, '').trim();
+      val = val.replace(/\s*[（(][^）)\n]{1,30}[）)]\s*$/, '').trim();
+      if (!val) continue;
+      const dotSegs = val.split('·').map(s => s.trim()).filter(Boolean);
+      const targetChunk = (dotSegs.length >= 2 && /[区市省县郡州]$/.test(dotSegs[0]))
+        ? dotSegs.slice(1).join('·')
+        : val;
+      for (const sub of targetChunk.split(/\s*[与和\/、&＆]\s*/)) {
+        const cleanSub = sub.trim();
+        if (!cleanSub || cleanSub.length < 2 || cleanSub.length > 16) continue;
+        if (/^(?:大学街区|商业街区|工业区|住宅区|市中心|郊区)$/.test(cleanSub)) continue;
+        if (!GENERIC_HEADING_NOISE_RE.test(cleanSub)) {
+          addPrimary(cleanSub);
+          const corePlace = /^([\u4e00-\u9fff]{2,6})(?:湾岸|海岸|沿岸|周边|一带)$/.exec(cleanSub);
+          if (corePlace) addPrimary(corePlace[1]);
+        }
+      }
+      continue;
+    }
+
+    // 3) Markdown 分节标题（如 `### 魏月华`、`### FOG战队`、`## 重要城市：`）
+    const md = /^(#{1,6})\s+(.+)$/.exec(trimmed);
+    if (md) {
+      const lv = md[1].length;
+      const headText = md[2].trim();
+      currentSectionIsEntityList = ENTITY_LIST_SECTION_RE.test(headText);
+      const ent = extractEntityNameFromHeading(headText);
+      if (ent) {
+        if (!mdByLevel.has(lv)) mdByLevel.set(lv, []);
+        mdByLevel.get(lv).push(ent);
+      }
+      continue;
+    }
+
+    // 独立冒号小节头（如 `成员简介：`、`重要地点：`）
+    const colHead = /^([^:：。！？\n]{2,20})[:：]$/.exec(trimmed);
+    if (colHead) {
+      if (ENTITY_LIST_SECTION_RE.test(colHead[1])) {
+        currentSectionIsEntityList = true;
+      } else if (!isAttributeFieldLabel(colHead[1])) {
+        currentSectionIsEntityList = false;
+      }
+      continue;
+    }
+
+    // 4) 词条定义项（如 `- 京港：首都...`、`- 百步街: Opposite...`、`林曜：总教练...`）
+    const bulletKv = /^(?:[-*•·]\s+|\d+[.、)]\s+)?(\*\*[^*\n]{2,14}\*\*|[^:：。！？，,\n]{2,12})\s*[:：]\s*(.+)$/.exec(trimmed);
+    if (bulletKv) {
+      const hasBullet = /^(?:[-*•·]\s+|\d+[.、)]\s+)/.test(trimmed);
+      if (!hasBullet && !currentSectionIsEntityList) continue;
+      const key = extractGlossaryEntityKey(bulletKv[1]);
+      if (key) {
+        if (currentSectionIsEntityList) sectionGlossaryHits.push(key);
+        else if (entryIsCatalog && hasBullet) catalogGlossaryHits.push(key);
+      }
+    }
+  }
+
+  for (const [, list] of mdByLevel) {
+    if (list.length >= 2) {
+      list.forEach(addPrimary);
+    }
+  }
+  if (sectionGlossaryHits.length >= 2) {
+    sectionGlossaryHits.forEach(addSecondary);
+  }
+  if (catalogGlossaryHits.length >= 3) {
+    catalogGlossaryHits.forEach(addSecondary);
+  }
+
+  return {
+    primary: [...primaryOut],
+    secondary: [...secondaryOut].filter(w => !primaryOut.has(w)),
+  };
+}
 
 function normalizeSubjectToken(str) {
   return trimQuotes(String(str || '').replace(/\*\*|`/g, '').trim())
@@ -1953,29 +2314,6 @@ function isAttributeFieldLabel(raw) {
 function isNameStarterLabel(raw) {
   const clean = cleanFieldLabel(raw);
   return Boolean(clean) && NAME_STARTER_LABEL_RE.test(clean);
-}
-
-function trimPairedOuterQuotes(str) {
-  let s = String(str || '').trim();
-  const pairs = [
-    ['「', '」'], ['『', '』'], ['【', '】'], ['〖', '〗'], ['《', '》'],
-    ['“', '”'], ['（', '）'], ['(', ')'], ['[', ']'], ['"', '"'], ["'", "'"],
-  ];
-  let changed = true;
-  while (changed && s.length >= 2) {
-    changed = false;
-    for (const [open, close] of pairs) {
-      if (s.startsWith(open) && s.endsWith(close)) {
-        const inner = s.slice(open.length, s.length - close.length);
-        if (open === close || !inner.includes(close)) {
-          s = inner.trim();
-          changed = true;
-          break;
-        }
-      }
-    }
-  }
-  return s;
 }
 
 function matchSubjectHeader(rawHeader, targetNorms, allowParenAlias = false) {
@@ -2018,16 +2356,31 @@ function matchSubjectHeader(rawHeader, targetNorms, allowParenAlias = false) {
     .replace(/[（(][^）)\n]{1,28}[）)]/g, ' ')
     .trim();
 
+  const addCompoundPlaceTokens = seg => {
+    for (const piece of String(seg || '').split(/\s*[与和&＆、]\s*/)) {
+      const tok = normalizeSubjectToken(piece);
+      if (tok && tok.length >= 2) primarySet.add(tok);
+      const corePlace = /^([\u4e00-\u9fff]{2,6})(?:湾岸|海岸|沿岸|周边|一带)$/.exec(piece.trim());
+      if (corePlace) {
+        const cTok = normalizeSubjectToken(corePlace[1]);
+        if (cTok) primarySet.add(cTok);
+      }
+    }
+  };
+
   const coreParts = (core || base).split(/\s*[\/｜|]\s*/).map(s => s.trim()).filter(Boolean);
   for (const part of coreParts) {
     const tok = normalizeSubjectToken(part);
     if (tok) primarySet.add(tok);
+    addCompoundPlaceTokens(part);
     if (part.includes('·')) {
       const segs = part.split('·').map(s => s.trim()).filter(Boolean);
       if (segs.length >= 2) {
         if (/^(?:npc|人物|角色|配角|女主|男主|明细|档案)$/i.test(segs[0])) {
           const tail = normalizeSubjectToken(segs[segs.length - 1]);
           if (tail) primarySet.add(tail);
+        } else if (/[区市省县郡州]$/.test(segs[0])) {
+          addCompoundPlaceTokens(segs.slice(1).join('·'));
         } else {
           const lead = normalizeSubjectToken(segs[0]);
           if (lead) primarySet.add(lead);
@@ -2140,7 +2493,7 @@ export function extractSubEntrySlice(cleanedText, targetAlias, entryTitle = '', 
       }
 
       if (!info.mdHeading && !info.bracketHeading) {
-        const li = /^(\s*)(?:[-*•]|\d+[.、)])\s+(.+)$/.exec(raw);
+        const li = /^(\s*)(?:[-*•·]|\d+[.、)])\s+(.+)$/.exec(raw);
         if (li) {
           const indent = li[1].replace(/\t/g, '  ').length;
           const rest = li[2].trim();
@@ -2153,7 +2506,7 @@ export function extractSubEntrySlice(cleanedText, targetAlias, entryTitle = '', 
             nameValue = nameStarter[1].split(/[；;，,\n]/)[0].trim();
             isAttrBullet = true;
           } else {
-            const attrCheck = /^\*{0,2}([^*:：\n]{1,16})\*{0,2}\s*[:：]/.exec(rest);
+            const attrCheck = /^\*{0,2}([^*:：\n]{1,22})\*{0,2}\s*[:：]/.exec(rest);
             if (attrCheck && isAttributeFieldLabel(attrCheck[1])) {
               isAttrBullet = true;
             }
@@ -2187,6 +2540,16 @@ export function extractSubEntrySlice(cleanedText, targetAlias, entryTitle = '', 
               const head = col[1].trim();
               if (!isAttributeFieldLabel(head) && !isNameStarterLabel(head)) {
                 info.colonHeading = { head };
+              }
+            } else {
+              // 兼容无前导项目符号的单行角色/词条定义（如 "林曜：总教练，理性冷静..."）
+              const plainKv = /^(\*\*[^*\n]{2,14}\*\*|[\u4e00-\u9fffA-Za-z0-9·]{2,12})\s*[:：]\s*(.+)$/.exec(trimmed);
+              if (plainKv) {
+                const candidate = plainKv[1].trim();
+                if (!isAttributeFieldLabel(candidate) && !isNameStarterLabel(candidate) && extractGlossaryEntityKey(candidate)) {
+                  const indent = raw.match(/^\s*/)[0].replace(/\t/g, '  ').length;
+                  info.listItem = { indent, rest: trimmed, entityHead: candidate, isAttrBullet: false, nameValue: null };
+                }
               }
             }
           }
@@ -2318,11 +2681,16 @@ export function extractSubEntrySlice(cleanedText, targetAlias, entryTitle = '', 
     }
   }
 
-  // 策略 E：多组“姓名：XXX / 名称：XXX”连续档案块（兼容 --- 分隔或空行分隔）
+  // 策略 E：多组“姓名：XXX / 名称：XXX”连续档案块（兼容 YAML 前置 `- id:` / `- **身份定位**：` 行与 --- 分隔）
+  const isPreNameIdLine = idx => {
+    if (idx < 0 || idx >= lines.length) return false;
+    return /^\s*(?:[-*•·]\s*)?\*{0,2}(?:id|身份定位|编号|头衔|职位)\*{0,2}\s*[:：]/i.test(lines[idx].trim());
+  };
   const nameRecords = [];
   for (let i = 0; i < meta.length; i++) {
     if (meta[i].nameRecord && meta[i].nameRecord.nameValue) {
-      nameRecords.push({ index: i, head: meta[i].nameRecord.nameValue });
+      const startIndex = isPreNameIdLine(i - 1) ? i - 1 : i;
+      nameRecords.push({ index: i, startIndex, head: meta[i].nameRecord.nameValue });
     }
   }
   if (nameRecords.length >= 2) {
@@ -2330,15 +2698,15 @@ export function extractSubEntrySlice(cleanedText, targetAlias, entryTitle = '', 
       const rec = nameRecords[r];
       const m = matchSubjectHeader(rec.head, targetNorms, true);
       if (!m.matched) continue;
-      const nextRecIndex = r + 1 < nameRecords.length ? nameRecords[r + 1].index : meta.length;
-      let end = nextRecIndex;
-      for (let k = rec.index + 1; k < nextRecIndex; k++) {
+      const nextRecStart = r + 1 < nameRecords.length ? nameRecords[r + 1].startIndex : meta.length;
+      let end = nextRecStart;
+      for (let k = rec.index + 1; k < nextRecStart; k++) {
         if (lineRank(k) <= 8) {
           end = k;
           break;
         }
       }
-      const hit = finalizeSlice(rec.index, end, m);
+      const hit = finalizeSlice(rec.startIndex, end, m);
       if (hit) return hit;
     }
   }
