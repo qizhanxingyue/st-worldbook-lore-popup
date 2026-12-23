@@ -491,10 +491,19 @@
 
 
 /* 设置与形象 */
-#wblp-overlay .wblp-update-bar { padding:14px 18px; display:flex; gap:14px; align-items:center; flex-wrap:wrap }
-#wblp-overlay .wblp-version-info { flex:1 1 170px }
-#wblp-overlay .wblp-version { font-weight:650; font-size:15px }
-#wblp-overlay .wblp-version-note { color:var(--wblp-body-muted); font-size:13px }
+#wblp-overlay :is(.wblp-power-bar,.wblp-update-bar) { padding:14px 18px; display:flex; gap:14px; align-items:center; flex-wrap:wrap }
+#wblp-overlay .wblp-power-bar + .wblp-update-bar { margin-top:12px }
+#wblp-overlay :is(.wblp-power-info,.wblp-version-info) { flex:1 1 170px }
+#wblp-overlay :is(.wblp-power-title,.wblp-version) { font-weight:650; font-size:15px }
+#wblp-overlay .wblp-power-title { display:inline-flex; align-items:center; gap:8px }
+#wblp-overlay .wblp-power-dot { width:9px; height:9px; border-radius:50%; background:#32a37b; box-shadow:0 0 0 3px #32a37b29; flex:none }
+#wblp-overlay .wblp-power-bar.is-dormant .wblp-power-dot { background:#979197; box-shadow:none }
+#wblp-overlay :is(.wblp-power-note,.wblp-version-note) { color:var(--wblp-body-muted); font-size:13px }
+#wblp-overlay .wblp-toggle-btn.is-primary { background:var(--wblp-chip-active-bg); color:var(--wblp-chip-active-ink); border-color:var(--wblp-line); font-weight:600 }
+#wblp-overlay .wblp-power-btn { display:inline-flex; align-items:center; gap:6px }
+#wblp-overlay .wblp-power-btn .wblp-icon { width:15px; height:15px }
+#wblp-overlay .wblp-sleeping-empty { display:grid; justify-items:center; gap:14px }
+#wblp-overlay .wblp-sleeping-text { max-width:340px; line-height:1.7 }
 #wblp-overlay .wblp-pref { margin-top:14px; padding:18px }
 #wblp-overlay .wblp-gallery,#wblp-overlay .wblp-themes { display:grid; gap:10px; margin:14px 0; grid-template-columns:repeat(6,minmax(0,1fr)) }
 #wblp-overlay :is(.wblp-mascot,.wblp-skin) {
@@ -546,14 +555,19 @@
 
 /* 仅原生抽屉使用宿主按钮，恢复入口不依赖模态框状态。 */
 #wblp-extension-settings,#wblp-extension-settings * { box-sizing:border-box; min-width:0; overflow-wrap:anywhere }
-#wblp-extension-settings :is(.inline-drawer-header,.wblp-recovery,.wblp-update-bar,.wblp-recovery label) { display:flex; flex-wrap:wrap; align-items:center; gap:8px }
+#wblp-extension-settings :is(.inline-drawer-header,.wblp-recovery,.wblp-power-bar,.wblp-update-bar,.wblp-recovery label) { display:flex; flex-wrap:wrap; align-items:center; gap:8px }
 #wblp-extension-settings .inline-drawer-icon { margin-left:auto }
-#wblp-extension-settings .wblp-update-bar { padding:10px; border-radius:7px; background:#9299a114; margin:8px 0 }
-#wblp-extension-settings .wblp-version-info { flex:1 1 144px; font-size:13px }
-#wblp-extension-settings .wblp-version-note { font-size:12px; opacity:.82 }
+#wblp-extension-settings :is(.wblp-power-bar,.wblp-update-bar) { padding:10px; border-radius:7px; background:#9299a114; margin:8px 0 }
+#wblp-extension-settings :is(.wblp-power-info,.wblp-version-info) { flex:1 1 144px; font-size:13px }
+#wblp-extension-settings .wblp-power-title { display:inline-flex; align-items:center; gap:7px }
+#wblp-extension-settings .wblp-power-dot { width:8px; height:8px; border-radius:50%; background:#32a37b; flex:none }
+#wblp-extension-settings .wblp-power-bar.is-dormant .wblp-power-dot { background:#8d8a93 }
+#wblp-extension-settings :is(.wblp-power-note,.wblp-version-note) { font-size:12px; opacity:.82 }
 #wblp-extension-settings .menu_button { font:inherit; font-size:13px; width:auto; margin:0; min-height:38px; padding:5px 10px; cursor:pointer }
+#wblp-extension-settings .wblp-power-bar.is-dormant .wblp-power-btn { border-color:#d8b37788; font-weight:600 }
 #wblp-extension-settings .wblp-recovery label { cursor:pointer; min-height:40px; font-size:13px }
 #wblp-extension-settings .wblp-update-badge { background:#934421; color:#ffedc6; padding:3px 6px; border-radius:5px; font-size:12px }
+#wblp-extension-settings .wblp-power-badge { background:#59556655; color:#d5d1df; padding:2px 6px; border-radius:5px; font-size:12px }
 #wblp-extension-settings .wblp-recovery { margin-bottom:10px }
 
 @media (max-width:700px) {
@@ -613,10 +627,10 @@
   #wblp-overlay .wblp-choice-meta { width:100% }
   #wblp-overlay .wblp-check-grid { grid-template-columns:minmax(0,1fr) }
   #wblp-overlay .wblp-field { gap:5px; font-size:13px }
-  #wblp-overlay .wblp-update-bar { padding:12px; gap:8px }
-  #wblp-overlay .wblp-update-bar .wblp-bestiary { display:none }
-  #wblp-overlay .wblp-version-info { flex-basis:150px; font-size:13px }
-  #wblp-overlay .wblp-version-note { font-size:12px }
+  #wblp-overlay :is(.wblp-power-bar,.wblp-update-bar) { padding:12px; gap:8px }
+  #wblp-overlay :is(.wblp-power-bar,.wblp-update-bar) .wblp-bestiary { display:none }
+  #wblp-overlay :is(.wblp-power-info,.wblp-version-info) { flex-basis:150px; font-size:13px }
+  #wblp-overlay :is(.wblp-power-note,.wblp-version-note) { font-size:12px }
   #wblp-overlay .wblp-gallery,#wblp-overlay .wblp-themes { gap:6px; margin-block:10px }
   #wblp-overlay :is(.wblp-mascot,.wblp-skin) { padding:6px 2px; font-size:12px }
   #wblp-overlay .wblp-mascot img { width:70px }
@@ -738,6 +752,13 @@
   animation-play-state: paused;
 }
 
+#wblp-orb-root[data-dormant="true"] #wblp-orb img {
+  opacity: .46;
+  filter: grayscale(.55) drop-shadow(0 2px 3px rgba(20, 14, 31, .22));
+  animation-play-state: paused;
+  transition: opacity .2s ease, filter .2s ease;
+}
+
 #wblp-orb-root #wblp-orb-update {
   display: block;
   position: absolute;
@@ -760,6 +781,10 @@
 @media (hover: hover) {
   #wblp-orb-root #wblp-orb:hover img {
     filter: brightness(1.07) drop-shadow(0 2px 2px rgba(29, 21, 40, .35)) drop-shadow(0 8px 8px rgba(20, 14, 31, .35));
+  }
+  #wblp-orb-root[data-dormant="true"] #wblp-orb:hover img {
+    opacity: .8;
+    filter: grayscale(.18) drop-shadow(0 3px 5px rgba(20, 14, 31, .3));
   }
 }
 

@@ -77,12 +77,12 @@ console.log('=== 1. 扩展清单、挂件素材、离线预览与旧设置迁移
   assert.equal(migrated.sources.charPrimary, false);
   assert.equal(migrated.sources.chatBook, true);
   assert.equal(migrated.custom, 42);
-  const orbDefaults = { mascotId: 1, mascotRandom: false, orbEnabled: true, orbSize: 'medium', orbX: 1, orbY: 0.7, orbTucked: false };
+  const orbDefaults = { pluginEnabled: true, mascotId: 1, mascotRandom: false, orbEnabled: true, orbSize: 'medium', orbX: 1, orbY: 0.7, orbTucked: false };
   for (const [key, value] of Object.entries(orbDefaults)) {
     assert.equal(migrated[key], value);
     assert.equal(mergeSettings({ [key]: null })[key], value);
   }
-  const saved = { mascotId: 12, mascotRandom: true, orbEnabled: false, orbSize: 'small', orbX: 0, orbY: 0, orbTucked: true };
+  const saved = { pluginEnabled: false, mascotId: 12, mascotRandom: true, orbEnabled: false, orbSize: 'small', orbX: 0, orbY: 0, orbTucked: true };
   for (const [key, value] of Object.entries(saved)) assert.equal(mergeSettings(saved)[key], value);
   for (const mascotId of [0, 13, 1.5, '12', NaN]) assert.equal(mergeSettings({ mascotId }).mascotId, 1);
   const clamped = mergeSettings({ orbSize: 'invalid', orbX: -8, orbY: 2, orbTucked: 'false' });
@@ -851,4 +851,28 @@ console.log('\n=== 9. v1.2.4 边界缺陷回归校验（MVU 空变量壳跳过 /
   assert.ok(capSymbols.has('Mvu.getMvuData') && capSymbols.has('TavernHelper.getVariables'), 'capability-contract.json 应完整登记可选变量读取能力与降级说明');
 
   console.log('PASS: v1.2.4 全部边界缺陷与契约加固回归校验通过。');
+}
+
+console.log('\n=== 10. v1.2.5 插件总开关（双入口同步 / 后台休眠零扫描 / 悬浮小人半透明休眠态）校验 ===');
+{
+  assert.equal(DEFAULT_SETTINGS.pluginEnabled, true, '插件总开关默认应开启');
+  assert.equal(mergeSettings({}).pluginEnabled, true, '旧版配置升级时插件总开关应无缝继承开启');
+  assert.equal(mergeSettings({ pluginEnabled: false }).pluginEnabled, false, '应支持持久化保存关闭休眠态');
+  assert.equal(mergeSettings({ pluginEnabled: 'off' }).pluginEnabled, true, '非法布尔输入应安全回退为开启');
+
+  const indexSrc = source('index.js');
+  assert.match(indexSrc, /async function setPluginEnabled\(/, '应提供统一的插件总开关状态切换函数');
+  assert.match(indexSrc, /wblp-btn-toggle-plugin/, '酒馆原生扩展折叠面板应挂载插件总开关按钮');
+  assert.match(indexSrc, /powerCard\(false\)/, '插件弹窗「设置与形象」页顶部应挂载同步总开关卡片');
+  assert.match(indexSrc, /wblp-drawer-power-badge/, '酒馆扩展抽屉标题栏应支持显示已休眠徽章');
+  assert.match(indexSrc, /setPluginEnabled:\s*enabled\s*=>\s*setPluginEnabled\(enabled\)/, '全局 API 应暴露 setPluginEnabled');
+
+  const orbSrc = source('orb.js');
+  assert.match(orbSrc, /root\.dataset\.dormant\s*=\s*String\(dormant\)/, 'orb.js 应同步写入 data-dormant 休眠属性');
+
+  const cssSrc = source('style.css');
+  assert.match(cssSrc, /#wblp-orb-root\[data-dormant="true"\]\s*#wblp-orb\s*img/, 'style.css 应提供悬浮小人半透明休眠样式与动画暂停');
+  assert.match(cssSrc, /\.wblp-power-bar/, 'style.css 应提供双端总开关状态卡片样式');
+
+  console.log('PASS: v1.2.5 插件总开关与悬浮小人休眠态契约校验通过。');
 }

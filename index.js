@@ -468,6 +468,26 @@ function readEmbeddedCharacterBookFallback(ctx) {
   };
 }
 
+function createEmptyDb() {
+  return {
+    entries: [],
+    entryMap: new Map(),
+    stageGroups: new Map(),
+    routing: null,
+    aliasIndex: new Map(),
+    trie: null,
+    stats: { totalEntries: 0, activeEntries: 0, mutedEntries: 0, keywordCount: 0 },
+  };
+}
+
+function isPluginActive(settings = getSettings()) {
+  return Boolean(state.running && settings.pluginEnabled !== false);
+}
+
+function isLinkingActive(settings = getSettings()) {
+  return Boolean(isPluginActive(settings) && settings.enabled);
+}
+
 async function reloadWorldbooks(clearCache = false) {
   if (!state.running) return;
   const seq = ++state.reloadSeq;
@@ -477,6 +497,15 @@ async function reloadWorldbooks(clearCache = false) {
   const identity = resolveCurrentCardIdentity();
   state.currentCardKey = identity.key;
   state.currentCardLabel = identity.label;
+
+  if (settings.pluginEnabled === false) {
+    state.loadedBooks = [];
+    state.rawEntries = [];
+    state.db = createEmptyDb();
+    relinkAllMessages();
+    updateSettingsPanelUI();
+    return;
+  }
 
   const targets = await discoverTargetWorldbooks(settings);
   if (seq !== state.reloadSeq || !state.running) return;
@@ -617,7 +646,7 @@ function wrapTextNode(textNode, trie) {
 function scanSingleMesText(mesText, ignoreProcessed = false) {
   const settings = getSettings();
   const trie = state.db.trie;
-  if (!settings.enabled || !trie || !trie.size || !mesText || !mesText.isConnected) return;
+  if (!isLinkingActive(settings) || !trie || !trie.size || !mesText || !mesText.isConnected) return;
 
   const walker = document.createTreeWalker(mesText, NodeFilter.SHOW_TEXT, null);
   const targets = [];
@@ -663,7 +692,7 @@ function scheduleIdleDrain() {
 
   const runBatch = deadline => {
     state.idleHandle = null;
-    if (!state.running || !getSettings().enabled) {
+    if (!isLinkingActive()) {
       cancelIdleQueue();
       return;
     }
@@ -710,7 +739,7 @@ function scheduleIdleDrain() {
 }
 
 function enqueueMesText(mesText, immediate = false) {
-  if (!state.running || !getSettings().enabled || !mesText) return;
+  if (!isLinkingActive() || !mesText) return;
   if (immediate && !isHostStreaming()) {
     if (shouldProcessMesText(mesText, getSTContext())) {
       scanSingleMesText(mesText);
@@ -728,7 +757,7 @@ function enqueueMesText(mesText, immediate = false) {
  * 扫描当前聊天区：最新 6 层（屏幕可视区）立即完成，更早的历史楼层按倒序放入空闲帧分批补齐
  */
 function scanAllChatFloors(force = false, ignoreRecentProcessed = false) {
-  if (!state.running || !getSettings().enabled) return;
+  if (!isLinkingActive()) return;
   const trie = state.db.trie;
   if (!trie || !trie.size) return;
 
@@ -782,7 +811,7 @@ function relinkAllMessages() {
   cancelIdleQueue();
   unwrapAllLinks();
   state.processedTexts = new WeakSet();
-  if (state.running && getSettings().enabled) {
+  if (isLinkingActive()) {
     scanAllChatFloors();
   }
 }
@@ -812,6 +841,7 @@ const glyphs = {
   other: 'M5 3h14v18l-7-4-7 4zM9 8h6m-6 4h3',
   moon: 'M21 14A10 10 0 0110 3a9.5 9.5 0 1011 11zm-4-12v6m-3-3h6',
   sun: 'M17 12a5 5 0 11-10 0 5 5 0 0110 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1',
+  power: 'M12 2v9m6.36-4.36a9 9 0 11-12.72 0',
 };
 function ui(tag, cls, ...children) {
   const el = document.createElement(tag);
@@ -1793,11 +1823,26 @@ function directoryCard(entry, lockedByAffection = false) {
   return block('wblp-dir-item' + (entry.linkActive ? '' : ' is-muted'), main, toggleBtn);
 }
 
+function renderSleepingPlaceholder(container) {
+  const wakeBtn = action('wblp-toggle-btn is-primary', '立即开启插件', () => {
+    void setPluginEnabled(true);
+  }, 'power');
+  container.replaceChildren(
+    block('wblp-empty wblp-sleeping-empty',
+      block('wblp-sleeping-text', '插件当前处于休眠关闭状态，正文画线与后台世界书读取已暂停。'),
+      wakeBtn),
+  );
+}
+
 function renderDirectoryView() {
   const m = state.modal;
   updateHeader();
-  const { entries, stats } = state.db;
   const settings = getSettings();
+  if (settings.pluginEnabled === false) {
+    renderSleepingPlaceholder(m.bodyEl);
+    return;
+  }
+  const { entries, stats } = state.db;
   const profile = getCardProfile(settings, state.currentCardKey);
   const lockedEntryIds = new Set();
   if (settings.lockAffectionSpoilers && state.db.stageGroups?.size) {
@@ -1907,6 +1952,12 @@ function renderWorldviewView() {
   if (!m.bodyEl) return;
 
   const settings = getSettings();
+  if (settings.pluginEnabled === false) {
+    updateHeader();
+    renderSleepingPlaceholder(m.bodyEl);
+    syncModalViewport();
+    return;
+  }
   const identity = resolveCurrentCardIdentity();
   const summary = buildWorldviewSummary(state.db.entries, {
     userName: identity.userName,
@@ -2467,7 +2518,101 @@ function scheduleAutoUpdateCheck() {
   state.timers.add(t);
 }
 
-/* ==================== 阅读与挂件偏好 ==================== */
+/* ==================== 插件总开关、阅读与挂件偏好 ==================== */
+
+async function setPluginEnabled(nextEnabled) {
+  const s = getSettings();
+  const target = Boolean(nextEnabled);
+  if (Boolean(s.pluginEnabled) === target) {
+    updateSettingsPanelUI();
+    return target;
+  }
+  s.pluginEnabled = target;
+  saveSettings();
+
+  if (!state.running) return target;
+
+  if (!target) {
+    state.reloadSeq++;
+    state.streamingUntil = 0;
+    clearPostRenderTimers();
+    cancelIdleQueue();
+    unwrapAllLinks();
+    state.processedTexts = new WeakSet();
+    state.bookCache.clear();
+    state.loadedBooks = [];
+    state.rawEntries = [];
+    state.db = createEmptyDb();
+    state.orb?.sync();
+    if (state.modal.isOpen) {
+      if (state.modal.viewMode === 'directory') renderDirectoryView();
+      else if (state.modal.viewMode === 'worldview') renderWorldviewView();
+      else if (['entry', 'chooser'].includes(state.modal.viewMode)) openPage('settings', state.modal.opener);
+    }
+    updateSettingsPanelUI();
+    return false;
+  }
+
+  state.orb?.sync();
+  observeChatContainer();
+  updateSettingsPanelUI();
+  await reloadWorldbooks(true);
+  return true;
+}
+
+function togglePluginEnabled() {
+  return setPluginEnabled(getSettings().pluginEnabled === false);
+}
+
+function powerCard(native = false) {
+  const dot = labelText('wblp-power-dot', '');
+  const titleText = labelText('wblp-power-label', '');
+  const heading = ui('strong', 'wblp-power-title', dot, titleText);
+  const note = block('wblp-power-note');
+  const info = block('wblp-power-info', heading, note);
+  info.setAttribute('aria-live', 'polite');
+
+  const btn = action(native ? 'menu_button wblp-power-btn' : 'wblp-toggle-btn wblp-power-btn', '', () => {
+    void togglePluginEnabled();
+  }, native ? undefined : 'power');
+  btn.dataset.powerToggle = 'true';
+  if (native) btn.id = 'wblp-btn-toggle-plugin';
+
+  const card = block('wblp-power-bar', info, block('wblp-power-actions', btn));
+  if (!native) card.prepend(block('wblp-bestiary', glyph('power')));
+  return card;
+}
+
+function updatePowerUI() {
+  const active = getSettings().pluginEnabled !== false;
+  const drawerBadge = document.getElementById('wblp-drawer-power-badge');
+  if (drawerBadge) {
+    drawerBadge.hidden = active;
+    drawerBadge.textContent = '已休眠';
+  }
+  for (const host of [document.getElementById(SETTINGS_PANEL_ID), state.modal.overlay]) {
+    const bar = host?.querySelector('.wblp-power-bar');
+    if (!bar) continue;
+    bar.classList.toggle('is-dormant', !active);
+    const label = bar.querySelector('.wblp-power-label');
+    const note = bar.querySelector('.wblp-power-note');
+    const btn = bar.querySelector('[data-power-toggle]');
+    if (label) label.textContent = active ? '插件总开关 · 运行中' : '插件总开关 · 已关闭（休眠中）';
+    if (note) {
+      note.textContent = active
+        ? '关闭后将撤掉聊天画线并暂停后台世界书扫描，悬浮小人保留半透明休眠态以便随时重开。'
+        : '正文画线与后台世界书监听已全部暂停（零性能占用），点击右侧按钮即可立即恢复。';
+    }
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(active));
+      btn.classList.toggle('is-primary', !active);
+      const textSpan = [...btn.childNodes].find(n => n.nodeType === Node.TEXT_NODE);
+      const btnText = active ? '关闭插件' : '开启插件';
+      if (textSpan) textSpan.nodeValue = btnText;
+      else btn.append(btnText);
+    }
+  }
+}
 
 function setPreference(key, value, effect) {
   const s = getSettings();
@@ -2629,7 +2774,7 @@ function renderSettings() {
     textSetting('card-aliases', 'extraAliasesText', '本卡额外别名', '每行一条，例如 茶棘 = 棘茶龙，龙娘'),
     textSetting('card-excludes', 'excludedWordsText', '本卡屏蔽词', '用逗号或换行分隔'),
     textSetting('global-excludes', 'globalExcludedWords', '全局屏蔽词', '所有角色卡都不画线的词'));
-  m.bodyEl.replaceChildren(versionCard(), orbGallery(), readerChoices(), scope, custom);
+  m.bodyEl.replaceChildren(powerCard(false), versionCard(), orbGallery(), readerChoices(), scope, custom);
   updateSettingsPanelUI();
 }
 
@@ -2639,11 +2784,17 @@ function mountSettingsPanel() {
   if (!host) return;
   const wrapper = block('wblp-settings-root');
   wrapper.id = SETTINGS_PANEL_ID;
+  const powerBadge = labelText('wblp-power-badge', '已休眠');
+  powerBadge.id = 'wblp-drawer-power-badge';
+  powerBadge.hidden = true;
   const badge = labelText('wblp-update-badge', '');
   badge.id = 'wblp-drawer-update-badge';
   const toggle = block('inline-drawer-toggle inline-drawer-header',
-    ui('b', '', '世界书档案弹层'), badge, block('inline-drawer-icon fa-solid fa-circle-chevron-down down'));
-  const launch = action('menu_button', '打开主面板', () => openDirectoryModal(launch));
+    ui('b', '', '世界书档案弹层'), powerBadge, badge, block('inline-drawer-icon fa-solid fa-circle-chevron-down down'));
+  const launch = action('menu_button', '打开主面板', () => {
+    if (getSettings().pluginEnabled === false) openPage('settings', launch);
+    else openDirectoryModal(launch);
+  });
   launch.id = 'wblp-btn-directory';
   const recover = ui('input');
   recover.type = 'checkbox';
@@ -2654,7 +2805,7 @@ function mountSettingsPanel() {
     setPreference('orbEnabled', true, 'orb');
   });
   reset.id = 'wblp-btn-reset-orb';
-  const content = block('inline-drawer-content', versionCard(true),
+  const content = block('inline-drawer-content', powerCard(true), versionCard(true),
     block('wblp-recovery', launch, ui('label', '', recover, '显示悬浮窗'), reset));
   wrapper.append(block('inline-drawer', toggle, content));
   host.append(wrapper);
@@ -2681,8 +2832,13 @@ function updateSettingsPanelUI() {
         ? btn.dataset.skin === settings.theme : btn.dataset.value === settings[btn.dataset.pref]));
     });
     const stats = root.querySelector('.wblp-scan-status');
-    if (stats) stats.textContent = state.loadedBooks.length + ' 本世界书 · ' + state.db.stats.totalEntries + ' 条档案';
+    if (stats) {
+      stats.textContent = settings.pluginEnabled === false
+        ? '插件已休眠 · 后台扫描已暂停'
+        : (state.loadedBooks.length + ' 本世界书 · ' + state.db.stats.totalEntries + ' 条档案');
+    }
   }
+  updatePowerUI();
   updateUpdaterUI();
 }
 /* ==================== 事件绑定、焦点管理与精准增量监听 ==================== */
@@ -2722,7 +2878,7 @@ function closestFromTarget(target, selector) {
 }
 
 function onDocumentClick(ev) {
-  if (!state.running || state.modal.isOpen) return;
+  if (!isPluginActive() || state.modal.isOpen) return;
   const link = closestFromTarget(ev.target, '#chat [data-wblp-link]');
   if (!link) return;
   ev.preventDefault();
@@ -2784,7 +2940,7 @@ function observeChatContainer() {
 
   state.observedRoot = root;
   state.observer = new MutationObserver(mutations => {
-    if (!state.running || state.mutatingDom || !getSettings().enabled) return;
+    if (!state.running || state.mutatingDom || !isLinkingActive()) return;
     const dirtyFloors = new Set();
 
     for (const m of mutations) {
@@ -2836,7 +2992,7 @@ function clearPostRenderTimers() {
 }
 
 function maybeSyncDynamicChatBook() {
-  if (!state.running) return false;
+  if (!isPluginActive()) return false;
   const settings = getSettings();
   if (!settings.sources?.chatBook) return false;
   const ctx = getSTContext();
@@ -2849,7 +3005,7 @@ function maybeSyncDynamicChatBook() {
 }
 
 function scanTargetOrRecent(messageId = null, force = true) {
-  if (!state.running || !getSettings().enabled) return;
+  if (!isLinkingActive()) return;
   observeChatContainer();
   if (typeof messageId === 'number' || (typeof messageId === 'string' && /^\d+$/.test(messageId))) {
     const target = document.querySelector(`#chat .mes[mesid="${messageId}"] .mes_text`);
@@ -2868,7 +3024,7 @@ function scanTargetOrRecent(messageId = null, force = true) {
 }
 
 function schedulePostRenderScan(messageId = null, clearStreaming = true) {
-  if (!state.running) return;
+  if (!isPluginActive()) return;
   if (clearStreaming) state.streamingUntil = 0;
   if (!state.rawEntries.length) {
     void reloadWorldbooks(false);
@@ -2916,16 +3072,18 @@ function ensureSTEventsBound() {
     void reloadWorldbooks(false);
   });
 
-  addSTEvent(ev.CHARACTER_EDITED || 'character_edited', () => { void reloadWorldbooks(true); });
-  addSTEvent(ev.WORLDINFO_UPDATED || 'worldinfo_updated', () => { void reloadWorldbooks(true); });
-  addSTEvent(ev.WORLDINFO_SETTINGS_UPDATED || 'worldinfo_settings_updated', () => { void reloadWorldbooks(false); });
+  addSTEvent(ev.CHARACTER_EDITED || 'character_edited', () => { if (isPluginActive()) void reloadWorldbooks(true); });
+  addSTEvent(ev.WORLDINFO_UPDATED || 'worldinfo_updated', () => { if (isPluginActive()) void reloadWorldbooks(true); });
+  addSTEvent(ev.WORLDINFO_SETTINGS_UPDATED || 'worldinfo_settings_updated', () => { if (isPluginActive()) void reloadWorldbooks(false); });
 
   addSTEvent(ev.GENERATION_STARTED || 'generation_started', (type, _options, dryRun) => {
+    if (!isPluginActive()) return;
     // 忽略酒馆后台算 Token 空跑 (dryRun) 与后台静默生成 (quiet)，避免无结束事件导致流式锁卡死
     if (dryRun === true || type === 'quiet') return;
     state.streamingUntil = performance.now() + 1800;
   });
   addSTEvent(ev.STREAM_TOKEN_RECEIVED || 'stream_token_received', () => {
+    if (!isPluginActive()) return;
     state.streamingUntil = performance.now() + 420;
   });
 
@@ -2964,7 +3122,11 @@ function startRuntime() {
   applyRootAttributes();
   mountSettingsPanel();
   ensureModal();
-  state.orb = createOrb({ getSettings, saveSettings, onOpen: openDirectoryModal });
+  state.orb = createOrb({
+    getSettings,
+    saveSettings,
+    onOpen: opener => (getSettings().pluginEnabled === false ? openPage('settings', opener) : openDirectoryModal(opener)),
+  });
   updateUpdaterUI();
   bindHostEvents();
   observeChatContainer();
@@ -2977,9 +3139,11 @@ function startRuntime() {
     if (!state.running) return;
     ensureSTEventsBound();
     mountSettingsPanel();
-    observeChatContainer();
-    if (!state.rawEntries.length) void reloadWorldbooks(false);
-    else scanAllChatFloors();
+    if (isPluginActive()) {
+      observeChatContainer();
+      if (!state.rawEntries.length) void reloadWorldbooks(false);
+      else scanAllChatFloors();
+    }
   }, 900);
   state.timers.add(t);
 }
@@ -3041,6 +3205,9 @@ const publicApi = {
   version: EXTENSION_VERSION,
   reload: () => reloadWorldbooks(true),
   refresh: () => rebuildDatabaseAndRelink(),
+  setPluginEnabled: enabled => setPluginEnabled(enabled),
+  togglePlugin: () => togglePluginEnabled(),
+  isPluginEnabled: () => getSettings().pluginEnabled !== false,
   openDirectory: () => openDirectoryModal(null),
   openSettings: () => openPage('settings'),
   openWorldview: mode => openWorldviewModal(null, mode),

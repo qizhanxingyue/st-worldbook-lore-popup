@@ -87,6 +87,7 @@ export function createOrb({ getSettings, saveSettings, onOpen }) {
   function paint(pos = position, box = bounds()) {
     const edge = pos.x === 0 ? 'left' : pos.x === 1 ? 'right' : 'free';
     const tucked = pos.tucked && edge !== 'free';
+    const dormant = root.dataset.dormant === 'true';
     // 收纳时向内保留独立的完整点击区，避免负定位产生横向滚动条。
     const visible = tucked ? Math.max(44, Math.round(box.width * 0.53)) : box.width;
     const x = box.left + box.dx * pos.x + (edge === 'right' ? box.width - visible : 0);
@@ -97,7 +98,8 @@ export function createOrb({ getSettings, saveSettings, onOpen }) {
     root.style.height = box.height + 'px';
     root.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
     image.style.width = box.width + 'px';
-    button.title = '打开世界书档案 · 拖动调整位置，贴边长按' + (tucked ? '展开' : '收起');
+    button.title = (dormant ? '世界书档案（已休眠 · 点击可重新开启）' : '打开世界书档案') +
+      ' · 拖动调整位置，贴边长按' + (tucked ? '展开' : '收起');
   }
 
   function scheduleLayout() {
@@ -220,19 +222,32 @@ export function createOrb({ getSettings, saveSettings, onOpen }) {
     listen(window.visualViewport, 'scroll', scheduleLayout);
   }
 
+  function updateAriaLabel() {
+    const dormant = root.dataset.dormant === 'true';
+    const hasUpd = !badge.hidden;
+    if (dormant) {
+      button.setAttribute('aria-label', hasUpd ? '世界书档案已休眠，点击可重新开启（有新版本）' : '世界书档案已休眠，点击可重新开启');
+    } else {
+      button.setAttribute('aria-label', hasUpd ? '打开世界书档案，有新版本' : '打开世界书档案');
+    }
+  }
+
   function setUpdate(available) {
     badge.hidden = !available;
-    button.setAttribute('aria-label', available ? '打开世界书档案，有新版本' : '打开世界书档案');
+    updateAriaLabel();
   }
 
   function sync() {
     if (disposed) return;
     const s = getSettings();
+    const dormant = s.pluginEnabled === false;
+    root.dataset.dormant = String(dormant);
     const showing = root.hidden && s.orbEnabled;
     root.hidden = !s.orbEnabled;
     release();
     position = { x: s.orbX, y: s.orbY, tucked: s.orbTucked };
     size = widths[s.orbSize] || widths.medium;
+    updateAriaLabel();
     if (root.hidden) return;
     // 抽签只在首次显示或刚开启随机时发生，普通设置刷新不会更换形象。
     if (!s.mascotRandom || !random || showing) {

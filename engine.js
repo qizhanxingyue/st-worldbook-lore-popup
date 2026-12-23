@@ -9,7 +9,7 @@
  */
 
 export const EXTENSION_ID = 'st-worldbook-lore-popup';
-export const EXTENSION_VERSION = '1.2.4';
+export const EXTENSION_VERSION = '1.2.5';
 
 export const MASCOT_NAMES = Object.freeze([
   '星卷法师', '银盾骑士', '森语精灵', '赤狐巫女', '观星学者', '幻彩药师',
@@ -18,6 +18,7 @@ export const MASCOT_NAMES = Object.freeze([
 export const MASCOT_COUNT = MASCOT_NAMES.length;
 
 export const DEFAULT_SETTINGS = Object.freeze({
+  pluginEnabled: true,
   enabled: true,
   includeConstant: true,
   includeSelective: true,
@@ -152,6 +153,8 @@ export function mergeSettings(raw) {
   return {
     ...DEFAULT_SETTINGS,
     ...src,
+    pluginEnabled: flag('pluginEnabled'),
+    enabled: flag('enabled'),
     cleanPromptNoise: flag('cleanPromptNoise'),
     enableInnerLinks: flag('enableInnerLinks'),
     focusSubEntries: flag('focusSubEntries'),
