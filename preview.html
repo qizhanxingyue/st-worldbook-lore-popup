@@ -867,7 +867,7 @@ body {
       </svg>
       <strong>世界书档案弹层</strong>
     </div>
-    <span>离线预览 · v1.2.3</span>
+    <span>离线预览 · v1.2.4</span>
   </div>
   <div class="sb-intro">
     <svg class="sb-orbits" viewBox="0 0 470 216" fill="none" aria-hidden="true">
@@ -1115,7 +1115,7 @@ window.__WBLP_PREVIEW_MASCOTS__ = ["data:image/webp;base64,UklGRhjhAABXRUJQVlA4W
     }
     return json({}, 404);
   };
-})("1.2.3");
+})("1.2.4");
 </script>
 <script>
 (() => {
@@ -1131,7 +1131,7 @@ window.__WBLP_PREVIEW_MASCOTS__ = ["data:image/webp;base64,UklGRhjhAABXRUJQVlA4W
  */
 
 const EXTENSION_ID = 'st-worldbook-lore-popup';
-const EXTENSION_VERSION = '1.2.3';
+const EXTENSION_VERSION = '1.2.4';
 
 const MASCOT_NAMES = Object.freeze([
   '星卷法师', '银盾骑士', '森语精灵', '赤狐巫女', '观星学者', '幻彩药师',
@@ -1735,7 +1735,7 @@ function inspectWorldbookRouting(normalizedEntries) {
     }
 
     // 3) 角色扫描别名表：`['沈知夏', ['知夏', '养姐', ...]]`
-    for (const m of script.matchAll(/\[\s*(['"])([^'"\n]{1,24})\1\s*,\s*\[([\s\S]*?)\]\s*\]/g)) {
+    for (const m of script.matchAll(/\[\s*(['"])([^'"\n]{1,40})\1\s*,\s*\[([\s\S]*?)\]\s*\]/g)) {
       const owner = m[2].trim();
       if (!owner) continue;
       routing.rosterNames.add(owner);
@@ -1749,26 +1749,26 @@ function inspectWorldbookRouting(normalizedEntries) {
 
     // 4) 标准名录字符串数组：`var _标准名录 = ['沈知夏', '谢知微', ...]`
     for (const m of script.matchAll(/(?:名录|角色表|人物表|roster|characters)\w*\s*=\s*\[([^\]]+)\]/gi)) {
-      for (const nm of m[1].matchAll(/(['"])([^'"\n]{1,24})\1/g)) {
+      for (const nm of m[1].matchAll(/(['"])([^'"\n]{1,40})\1/g)) {
         const name = nm[2].trim();
         if (name && !parseStageToken(name)) routing.rosterNames.add(name);
       }
     }
 
-    // 5) 默认好感映射：`var _默认好感 = { '沈知夏': 78, ... }`
+    // 5) 默认好感映射：`var _默认好感 = { '沈知夏': 78, 'Alice Margatroid': 65, ... }`
     for (const m of script.matchAll(/(?:默认好感|初始好感|defaultFav|initialFav|initFav)\w*\s*=\s*\{([\s\S]*?)\}/gi)) {
-      for (const kv of m[1].matchAll(/(['"])?([^\s'":,{}]+)\1\s*:\s*(-?\d+(?:\.\d+)?)/g)) {
-        const name = kv[2].trim();
-        const num = Number(kv[3]);
+      for (const kv of m[1].matchAll(/(?:(['"])([^'"\n]{1,40})\1|([^\s'":,{}]+))\s*:\s*(-?\d+(?:\.\d+)?)/g)) {
+        const name = (kv[2] ?? kv[3] ?? '').trim();
+        const num = Number(kv[4]);
         if (name && Number.isFinite(num)) routing.defaultAffectionMap.set(name, num);
       }
     }
 
-    // 6) 好感分层阈值映射：`var _好感阈值 = { '沈知夏': [70, 88], ... }`
+    // 6) 好感分层阈值映射：`var _好感阈值 = { '沈知夏': [70, 88], 'Alice Margatroid': [60, 85], ... }`
     for (const m of script.matchAll(/(?:好感阈值|解锁阈值|好感门槛|阈值|thresholds?|gates?)\w*\s*=\s*\{([\s\S]*?)\}/gi)) {
-      for (const kv of m[1].matchAll(/(['"])?([^\s'":,{}]+)\1\s*:\s*\[([^\]]+)\]/g)) {
-        const name = kv[2].trim();
-        const nums = [...kv[3].matchAll(/-?\d+(?:\.\d+)?/g)].map(x => Number(x[0])).filter(Number.isFinite);
+      for (const kv of m[1].matchAll(/(?:(['"])([^'"\n]{1,40})\1|([^\s'":,{}]+))\s*:\s*\[([^\]]+)\]/g)) {
+        const name = (kv[2] ?? kv[3] ?? '').trim();
+        const nums = [...kv[4].matchAll(/-?\d+(?:\.\d+)?/g)].map(x => Number(x[0])).filter(Number.isFinite);
         if (name && nums.length) routing.affectionGatesMap.set(name, nums);
       }
     }
@@ -1792,6 +1792,45 @@ function isRoutedDormantEntry(item, routing) {
 }
 
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * 从单个变量盒（MVU 返回对象、TavernHelper 变量盒或楼层 variables 项）提取非空 `stat_data` / `statData`
+ * 过滤 `{}` 空占位壳，防止新发送楼层上的空变量壳遮蔽上一层真实好感度与状态数据
+ */
+function extractNonEmptyStatData(box) {
+  if (!box || typeof box !== 'object' || Array.isArray(box)) return null;
+  const cand = (box.stat_data && typeof box.stat_data === 'object' && !Array.isArray(box.stat_data))
+    ? box.stat_data
+    : ((box.statData && typeof box.statData === 'object' && !Array.isArray(box.statData)) ? box.statData : null);
+  if (!cand || Object.keys(cand).length === 0) return null;
+  return cand;
+}
+
+/**
+ * 从 SillyTavern 原生 `chat` 楼层数组（倒序优先）与 `chatMetadata` 中只读提取最新非空 `stat_data`
+ */
+function extractLiveStatDataFromChat(chat, chatMetadata = null) {
+  if (Array.isArray(chat)) {
+    for (let i = chat.length - 1; i >= 0; i--) {
+      const mes = chat[i];
+      if (!mes || typeof mes !== 'object') continue;
+      const swipeId = Number.isInteger(mes.swipe_id) && mes.swipe_id >= 0 ? mes.swipe_id : 0;
+      const vars = mes.variables;
+      let hit = null;
+      if (Array.isArray(vars)) {
+        hit = extractNonEmptyStatData(vars[swipeId]) || extractNonEmptyStatData(vars[0]);
+      } else if (vars && typeof vars === 'object') {
+        hit = extractNonEmptyStatData(vars[swipeId]) || extractNonEmptyStatData(vars);
+      }
+      if (!hit && mes.extra) hit = extractNonEmptyStatData(mes.extra.variables);
+      if (hit) return hit;
+    }
+  }
+  if (chatMetadata && typeof chatMetadata === 'object') {
+    return extractNonEmptyStatData(chatMetadata.variables);
+  }
+  return null;
+}
 
 function deepMergeStatData(baseObj, liveObj) {
   const isPlain = v => Boolean(v && typeof v === 'object' && !Array.isArray(v));
@@ -2279,7 +2318,9 @@ function flattenObjectInline(obj) {
       if (nested) parts.push(`${label}（${nested}）`);
     }
   }
-  return parts.join('；');
+  return parts
+    .map((p, idx, arr) => (idx < arr.length - 1 ? p.replace(/[。；;]+$/u, '') : p))
+    .join('；');
 }
 
 /**
@@ -2490,12 +2531,56 @@ function findTopLevelComparison(expr) {
   return null;
 }
 
+function splitTopLevelTernary(expr) {
+  const s = String(expr || '');
+  let depth = 0;
+  let inQuote = '';
+  let qIdx = -1;
+  let ternaryNest = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inQuote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === inQuote) inQuote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") { inQuote = ch; continue; }
+    if (ch === '(' || ch === '[' || ch === '{') { depth++; continue; }
+    if (ch === ')' || ch === ']' || ch === '}') { if (depth > 0) depth--; continue; }
+    if (depth !== 0) continue;
+    if (ch === '?') {
+      if (s[i + 1] === '.' || s[i + 1] === '?' || s[i - 1] === '?') continue;
+      if (qIdx === -1) qIdx = i;
+      else ternaryNest++;
+    } else if (ch === ':' && qIdx !== -1) {
+      if (ternaryNest > 0) {
+        ternaryNest--;
+      } else {
+        return {
+          cond: s.slice(0, qIdx).trim(),
+          whenTrue: s.slice(qIdx + 1, i).trim(),
+          whenFalse: s.slice(i + 1).trim(),
+        };
+      }
+    }
+  }
+  return null;
+}
+
 function evalSafeValueExpr(rawExpr, env, statData) {
   const s = stripOuterParens(rawExpr);
   if (!s) return undefined;
 
   if ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith('"') && s.endsWith('"'))) {
-    return s.slice(1, -1).replace(/\\(['"\\])/g, '$1');
+    let closedEarly = false;
+    const q = s[0];
+    for (let i = 1; i < s.length - 1; i++) {
+      if (s[i] === '\\') { i++; continue; }
+      if (s[i] === q) { closedEarly = true; break; }
+    }
+    if (!closedEarly) {
+      return s.slice(1, -1).replace(/\\(['"\\])/g, '$1');
+    }
   }
   if (s === 'true') return true;
   if (s === 'false') return false;
@@ -2504,12 +2589,70 @@ function evalSafeValueExpr(rawExpr, env, statData) {
   if (s === 'NaN') return NaN;
   if (/^-?\d+(?:\.\d+)?$/.test(s)) return Number(s);
 
-  const finiteTernary = /^Number\.isFinite\(\s*([^)]+)\s*\)\s*\?\s*([^:]+)\s*:\s*([\s\S]+)$/.exec(s);
-  if (finiteTernary) {
-    const probe = evalSafeValueExpr(finiteTernary[1], env, statData);
-    return Number.isFinite(probe)
-      ? evalSafeValueExpr(finiteTernary[2], env, statData)
-      : evalSafeValueExpr(finiteTernary[3], env, statData);
+  const tern = splitTopLevelTernary(s);
+  if (tern) {
+    return evalSafeBoolExpr(tern.cond, env, statData)
+      ? evalSafeValueExpr(tern.whenTrue, env, statData)
+      : evalSafeValueExpr(tern.whenFalse, env, statData);
+  }
+
+  const orParts = splitTopLevelByToken(s, '||');
+  if (orParts.length > 1) {
+    let val = undefined;
+    for (let i = 0; i < orParts.length; i++) {
+      val = evalSafeValueExpr(orParts[i], env, statData);
+      if (val) return val;
+    }
+    return val;
+  }
+
+  const nullishParts = splitTopLevelByToken(s, '??');
+  if (nullishParts.length > 1) {
+    let val = undefined;
+    for (let i = 0; i < nullishParts.length; i++) {
+      val = evalSafeValueExpr(nullishParts[i], env, statData);
+      if (val !== undefined && val !== null) return val;
+    }
+    return val;
+  }
+
+  const andParts = splitTopLevelByToken(s, '&&');
+  if (andParts.length > 1) {
+    let val = undefined;
+    for (let i = 0; i < andParts.length; i++) {
+      val = evalSafeValueExpr(andParts[i], env, statData);
+      if (!val) return val;
+    }
+    return val;
+  }
+
+  const cmp = findTopLevelComparison(s);
+  if (cmp) {
+    const l = evalSafeValueExpr(cmp.lhs, env, statData);
+    const r = evalSafeValueExpr(cmp.rhs, env, statData);
+    switch (cmp.op) {
+      case '===': return l === r;
+      case '!==': return l !== r;
+      case '==': return l == r; // eslint-disable-line eqeqeq
+      case '!=': return l != r; // eslint-disable-line eqeqeq
+      case '>=': return Number(l) >= Number(r);
+      case '<=': return Number(l) <= Number(r);
+      case '>': return Number(l) > Number(r);
+      case '<': return Number(l) < Number(r);
+      default: return false;
+    }
+  }
+
+  if (s.startsWith('!')) {
+    return !Boolean(evalSafeValueExpr(s.slice(1), env, statData));
+  }
+
+  const numPredMatch = /^(Number\.isFinite|isFinite|Number\.isNaN|isNaN)\(([\s\S]+)\)$/.exec(s);
+  if (numPredMatch && stripOuterParens(s.slice(numPredMatch[1].length)) !== s.slice(numPredMatch[1].length)) {
+    const inner = evalSafeValueExpr(numPredMatch[2], env, statData);
+    return numPredMatch[1].endsWith('isNaN')
+      ? (numPredMatch[1].startsWith('Number.') ? Number.isNaN(inner) : isNaN(inner))
+      : (numPredMatch[1].startsWith('Number.') ? Number.isFinite(inner) : isFinite(inner));
   }
 
   const castMatch = /^(String|Number|Boolean)\(([\s\S]+)\)$/.exec(s);
@@ -2530,49 +2673,11 @@ function evalSafeValueExpr(rawExpr, env, statData) {
     return env.has(s) ? env.get(s) : undefined;
   }
 
-  if (s.includes('||') || s.includes('&&') || s.startsWith('!') || findTopLevelComparison(s)) {
-    return evalSafeBoolExpr(s, env, statData);
-  }
-
   return undefined;
 }
 
 function evalSafeBoolExpr(rawExpr, env, statData) {
-  const s = stripOuterParens(rawExpr);
-  if (!s) return false;
-
-  const orParts = splitTopLevelByToken(s, '||');
-  if (orParts.length > 1) {
-    return orParts.some(part => evalSafeBoolExpr(part, env, statData));
-  }
-
-  const andParts = splitTopLevelByToken(s, '&&');
-  if (andParts.length > 1) {
-    return andParts.every(part => evalSafeBoolExpr(part, env, statData));
-  }
-
-  if (s.startsWith('!')) {
-    return !evalSafeBoolExpr(s.slice(1), env, statData);
-  }
-
-  const cmp = findTopLevelComparison(s);
-  if (cmp) {
-    const l = evalSafeValueExpr(cmp.lhs, env, statData);
-    const r = evalSafeValueExpr(cmp.rhs, env, statData);
-    switch (cmp.op) {
-      case '===': return l === r;
-      case '!==': return l !== r;
-      case '==': return l == r; // eslint-disable-line eqeqeq
-      case '!=': return l != r; // eslint-disable-line eqeqeq
-      case '>=': return Number(l) >= Number(r);
-      case '<=': return Number(l) <= Number(r);
-      case '>': return Number(l) > Number(r);
-      case '<': return Number(l) < Number(r);
-      default: return false;
-    }
-  }
-
-  return Boolean(evalSafeValueExpr(s, env, statData));
+  return Boolean(evalSafeValueExpr(rawExpr, env, statData));
 }
 
 function stripJsFunctionBlocks(code) {
@@ -2605,105 +2710,235 @@ function stripJsFunctionBlocks(code) {
   return src;
 }
 
-function populateSafeEjsEnv(code, env, statData) {
-  const withoutComments = String(code || '')
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\/\/[^\n]*/g, '');
-  const withoutFns = stripJsFunctionBlocks(withoutComments);
-  const stmts = splitTopLevelByToken(withoutFns, ';');
-
-  for (const rawStmt of stmts) {
-    const stmt = rawStmt.trim();
-    if (!stmt || stmt.includes('typeof getvar')) continue;
-
-    const assign = /^(?:var|let|const)\s+([A-Za-z_$\u4e00-\u9fff][\w$\u4e00-\u9fff]*)\s*=\s*([\s\S]+)$/.exec(stmt) ||
-      /^([A-Za-z_$\u4e00-\u9fff][\w$\u4e00-\u9fff]*)\s*=\s*([\s\S]+)$/.exec(stmt);
-    if (assign) {
-      const val = evalSafeValueExpr(assign[2], env, statData);
-      env.set(assign[1], val);
+function readBalancedGroup(src, openIdx, openCh = '(', closeCh = ')') {
+  if (src[openIdx] !== openCh) return null;
+  let depth = 0;
+  let inQuote = '';
+  for (let i = openIdx; i < src.length; i++) {
+    const ch = src[i];
+    if (inQuote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === inQuote) inQuote = '';
       continue;
     }
-
-    const guard = /^if\s*\(([\s\S]+?)\)\s*([A-Za-z_$\u4e00-\u9fff][\w$\u4e00-\u9fff]*)\s*=\s*([\s\S]+)$/.exec(stmt);
-    if (guard) {
-      if (evalSafeBoolExpr(guard[1], env, statData)) {
-        env.set(guard[2], evalSafeValueExpr(guard[3], env, statData));
+    if (ch === '"' || ch === "'" || ch === '`') { inQuote = ch; continue; }
+    if (ch === openCh) depth++;
+    else if (ch === closeCh) {
+      depth--;
+      if (depth === 0) {
+        return { content: src.slice(openIdx + 1, i), nextIdx: i + 1 };
       }
+    }
+  }
+  return null;
+}
+
+function readNextSafeStmt(src, startIdx) {
+  let depth = 0;
+  let inQuote = '';
+  for (let i = startIdx; i < src.length; i++) {
+    const ch = src[i];
+    if (inQuote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === inQuote) inQuote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { inQuote = ch; continue; }
+    if (ch === '(' || ch === '[') { depth++; continue; }
+    if (ch === ')' || ch === ']') { if (depth > 0) depth--; continue; }
+    if (depth !== 0) continue;
+    if (ch === ';') {
+      return { stmt: src.slice(startIdx, i).trim(), nextIdx: i + 1 };
+    }
+    if (ch === '}' || ch === '{') {
+      return { stmt: src.slice(startIdx, i).trim(), nextIdx: i };
+    }
+    if (ch === '\n') {
+      const rest = src.slice(i + 1).trimStart();
+      if (rest && !/^(?:\|\||&&|\?\?|[?:.+\-*/%=<>!])/.test(rest)) {
+        const prev = src.slice(startIdx, i).trimEnd();
+        if (prev && !/(?:\|\||&&|\?\?|[?:=,+])$/.test(prev)) {
+          return { stmt: prev.trim(), nextIdx: i + 1 };
+        }
+      }
+    }
+  }
+  return { stmt: src.slice(startIdx).trim(), nextIdx: src.length };
+}
+
+function execSafeAssignStmt(rawStmt, env, statData) {
+  const stmt = String(rawStmt || '').trim();
+  if (!stmt || stmt.includes('typeof getvar')) return;
+  const declMatch = /^(?:(var|let|const)\s+)?([\s\S]+)$/.exec(stmt);
+  if (!declMatch) return;
+  const parts = declMatch[1] ? splitTopLevelByToken(declMatch[2], ',') : [declMatch[2]];
+  for (const part of parts) {
+    const assign = /^([A-Za-z_$\u4e00-\u9fff][\w$\u4e00-\u9fff]*)\s*=\s*([\s\S]+)$/.exec(part.trim());
+    if (assign) {
+      env.set(assign[1], evalSafeValueExpr(assign[2], env, statData));
     }
   }
 }
 
+function runSafeEjsScriptlet(rawCode, stack, env, statData) {
+  const withoutComments = String(rawCode || '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '');
+  const code = stripJsFunctionBlocks(withoutComments);
+  const isActive = () => (stack.length === 0 ? true : stack[stack.length - 1].active);
+  let sawSpanningControl = false;
+
+  let pos = 0;
+  const skipWs = () => {
+    while (pos < code.length && /[\s;]/.test(code[pos])) pos++;
+  };
+
+  while (pos < code.length) {
+    skipWs();
+    if (pos >= code.length) break;
+
+    if (code[pos] === '}') {
+      pos++;
+      while (pos < code.length && /\s/.test(code[pos])) pos++;
+      const elseMatch = /^else\b/.exec(code.slice(pos));
+      if (elseMatch) {
+        pos += elseMatch[0].length;
+        while (pos < code.length && /\s/.test(code[pos])) pos++;
+        const elseIfMatch = /^if\b/.exec(code.slice(pos));
+        if (elseIfMatch) {
+          pos += elseIfMatch[0].length;
+          while (pos < code.length && /\s/.test(code[pos])) pos++;
+          const grp = readBalancedGroup(code, pos, '(', ')');
+          if (!grp) break;
+          pos = grp.nextIdx;
+          while (pos < code.length && /\s/.test(code[pos])) pos++;
+          if (code[pos] === '{') pos++;
+          if (stack.length) {
+            const top = stack[stack.length - 1];
+            if (top.spanned) sawSpanningControl = true;
+            if (!top.parentActive || top.branchTaken) {
+              top.active = false;
+            } else {
+              const ok = evalSafeBoolExpr(grp.content, env, statData);
+              top.active = ok;
+              if (ok) top.branchTaken = true;
+            }
+          }
+        } else {
+          if (code[pos] === '{') pos++;
+          if (stack.length) {
+            const top = stack[stack.length - 1];
+            if (top.spanned) sawSpanningControl = true;
+            top.active = top.parentActive && !top.branchTaken;
+            top.branchTaken = true;
+          }
+        }
+      } else if (stack.length) {
+        const popped = stack.pop();
+        if (popped.spanned) sawSpanningControl = true;
+      }
+      continue;
+    }
+
+    const ifHead = /^if\b/.exec(code.slice(pos));
+    if (ifHead) {
+      let nextPos = pos + ifHead[0].length;
+      while (nextPos < code.length && /\s/.test(code[nextPos])) nextPos++;
+      if (code[nextPos] === '(') {
+        const grp = readBalancedGroup(code, nextPos, '(', ')');
+        if (grp) {
+          pos = grp.nextIdx;
+          while (pos < code.length && /\s/.test(code[pos])) pos++;
+          if (code[pos] === '{') {
+            pos++;
+            const pActive = isActive();
+            const ok = pActive ? evalSafeBoolExpr(grp.content, env, statData) : false;
+            stack.push({ parentActive: pActive, branchTaken: ok, active: pActive && ok, spanned: false });
+            continue;
+          }
+          const single = readNextSafeStmt(code, pos);
+          pos = single.nextIdx;
+          if (isActive() && evalSafeBoolExpr(grp.content, env, statData)) {
+            execSafeAssignStmt(single.stmt, env, statData);
+          }
+          continue;
+        }
+      }
+    }
+
+    if (code[pos] === '{') {
+      pos++;
+      const pActive = isActive();
+      stack.push({ parentActive: pActive, branchTaken: pActive, active: pActive, spanned: false });
+      continue;
+    }
+
+    const step = readNextSafeStmt(code, pos);
+    if (step.nextIdx <= pos) {
+      pos++;
+      continue;
+    }
+    pos = step.nextIdx;
+    if (isActive() && step.stmt) {
+      execSafeAssignStmt(step.stmt, env, statData);
+    }
+  }
+
+  for (const frame of stack) {
+    frame.spanned = true;
+    sawSpanningControl = true;
+  }
+  return sawSpanningControl;
+}
+
 /**
- * 零 eval 安全裁剪 EJS `<% if (...) { %> ... <% } else { %> ... <% } %>` 剧情分支，防止同时倾倒互斥结局与隐藏底牌
+ * 零 eval 安全裁剪 EJS `<% if (...) { %> ... <% } else { %> ... <% } %>` 剧情分支（支持同标签赋值+if、|| 默认值与 <%= 变量输出 %>），防止同时倾倒互斥结局与隐藏底牌
  */
 function resolveEjsTemplate(rawText, statData = null, lockSpoilers = true) {
   const src = String(rawText || '');
   if (!src.includes('<%')) {
     return { text: src, hasEjsConditional: false };
   }
-  const hasConditional = /<%[-_=]?\s*(?:if\s*\(|\}\s*else\b)/.test(src);
-  if (!hasConditional || !lockSpoilers) {
-    return {
-      text: src.replace(/<%[\s\S]*?%>/g, ''),
-      hasEjsConditional: hasConditional,
-    };
-  }
 
   const env = new Map();
   const stack = [];
   const isActive = () => (stack.length === 0 ? true : stack[stack.length - 1].active);
   const out = [];
+  let hasEjsConditional = false;
 
-  const tagRe = /<%[-_=]?([\s\S]*?)%>/g;
+  const tagRe = /<%([-_=])?([\s\S]*?)%>/g;
   let last = 0;
   let m;
   while ((m = tagRe.exec(src)) !== null) {
-    if (m.index > last && isActive()) {
+    if (m.index > last && (!lockSpoilers || isActive())) {
       out.push(src.slice(last, m.index));
     }
-    const code = m[1].trim();
-    const elseIfMatch = /^\}\s*else\s+if\s*\(([\s\S]+)\)\s*\{\s*$/.exec(code);
-    const elseMatch = !elseIfMatch && /^\}\s*else\s*\{\s*$/.exec(code);
-    const ifMatch = !elseIfMatch && !elseMatch && /^if\s*\(([\s\S]+)\)\s*\{\s*$/.exec(code);
-    const closeMatch = !ifMatch && /^\}\s*$/.exec(code);
+    const prefix = m[1] || '';
+    const code = m[2].replace(/(?:^|[\s{};])[-_]$/, s0 => s0.slice(0, -1)).trim();
+    const isOutputTag = prefix === '=' || (prefix === '-' && !/^(?:if\b|\}|(?:var|let|const)\b)/.test(code));
 
-    if (elseIfMatch) {
-      if (stack.length) {
-        const top = stack[stack.length - 1];
-        if (!top.parentActive || top.branchTaken) {
-          top.active = false;
-        } else {
-          const ok = evalSafeBoolExpr(elseIfMatch[1], env, statData);
-          top.active = ok;
-          if (ok) top.branchTaken = true;
+    if (isOutputTag) {
+      if (lockSpoilers && isActive() && code) {
+        const val = evalSafeValueExpr(code, env, statData);
+        if (typeof val === 'string' || typeof val === 'number') {
+          out.push(String(val));
         }
       }
-    } else if (elseMatch) {
-      if (stack.length) {
-        const top = stack[stack.length - 1];
-        top.active = top.parentActive && !top.branchTaken;
-        top.branchTaken = true;
-      }
-    } else if (ifMatch) {
-      const pActive = isActive();
-      const ok = pActive ? evalSafeBoolExpr(ifMatch[1], env, statData) : false;
-      stack.push({ parentActive: pActive, branchTaken: ok, active: pActive && ok });
-    } else if (closeMatch) {
-      if (stack.length) stack.pop();
-    } else if (isActive()) {
-      populateSafeEjsEnv(code, env, statData);
+    } else if (code) {
+      const spanned = runSafeEjsScriptlet(code, stack, env, statData);
+      if (spanned) hasEjsConditional = true;
     }
 
     last = m.index + m[0].length;
   }
 
-  if (last < src.length && isActive()) {
+  if (last < src.length && (!lockSpoilers || isActive())) {
     out.push(src.slice(last));
   }
 
   return {
     text: out.join(''),
-    hasEjsConditional: true,
+    hasEjsConditional,
   };
 }
 
@@ -3448,7 +3683,10 @@ function extractBriefSummary(cleanedText, entryTitle = '') {
   if (points[0].length >= 42) {
     combined = points[0];
   } else {
-    combined = points.slice(0, 3).join('；');
+    combined = points
+      .slice(0, 3)
+      .map((p, idx, arr) => (idx < arr.length - 1 ? p.replace(/[。；;，,、！？!?]+$/u, '') : p))
+      .join('；');
   }
 
   if (leadSection && !combined.startsWith(leadSection) && !leadSection.includes(entryTitle)) {
@@ -3676,10 +3914,10 @@ function createOrb({ getSettings, saveSettings, onOpen }) {
     const vw = vv?.width || document.documentElement.clientWidth || window.innerWidth;
     const vh = vv?.height || document.documentElement.clientHeight || window.innerHeight;
     const style = getComputedStyle(safe);
-    const left = sx + parseFloat(style.paddingLeft);
-    const right = sx + vw - parseFloat(style.paddingRight);
-    let top = sy + parseFloat(style.paddingTop) + 5;
-    let bottom = sy + vh - parseFloat(style.paddingBottom) - 5;
+    const left = sx + (parseFloat(style.paddingLeft) || 0);
+    const right = sx + vw - (parseFloat(style.paddingRight) || 0);
+    let top = sy + (parseFloat(style.paddingTop) || 0) + 5;
+    let bottom = sy + vh - (parseFloat(style.paddingBottom) || 0) - 5;
 
     const bars = document.querySelectorAll('#top-bar, #top-settings-holder, #send_form, #send_textarea, #form_sheld');
     for (const bar of observed) {
@@ -3911,7 +4149,7 @@ const RAW_MANIFEST_BASE = 'https://raw.githubusercontent.com/qizhanxingyue/st-wo
 // 跳过代码块、按钮、链接、输入框，以及原版单卡脚本已包裹的 [data-wb-lore-link]（和平共处不重包）
 const SKIP_SELECTOR = [
   'script', 'style', 'noscript', 'pre', 'code', 'textarea', 'select', 'option',
-  'button', 'a', 'iframe', 'summary', '.ap-upd-wrap',
+  'button', 'a', 'iframe', 'summary', 'svg', 'math', '.ap-upd-wrap',
   '[contenteditable="true"]', '[data-wblp-link]', '[data-wblp-skip]',
   '[data-wb-lore-link]', '[data-wb-lore-skip]',
 ].join(',');
@@ -4021,16 +4259,8 @@ function getHelper() {
   }
 }
 
-function extractStatDataFromBox(box) {
-  if (!box || typeof box !== 'object') return null;
-  if (box.stat_data && typeof box.stat_data === 'object' && !Array.isArray(box.stat_data)) {
-    return box.stat_data;
-  }
-  return null;
-}
-
 /**
- * 只读读取当前会话的最新 MVU `stat_data`（自动合并世界书 `[InitVar]` 初始默认值，不写任何宿主状态）
+ * 只读读取当前会话的最新 MVU `stat_data`（自动跳过新楼层空变量壳、合并世界书 `[InitVar]` 初始默认值，不写任何宿主状态）
  */
 function readLiveMvuStatData() {
   const base = state.db.routing?.initStatData || null;
@@ -4039,8 +4269,7 @@ function readLiveMvuStatData() {
   try {
     const mvu = globalThis.Mvu;
     if (mvu && typeof mvu.getMvuData === 'function') {
-      const res = mvu.getMvuData({ type: 'message', message_id: 'latest' });
-      live = extractStatDataFromBox(res);
+      live = extractNonEmptyStatData(mvu.getMvuData({ type: 'message', message_id: 'latest' }));
     }
   } catch {}
 
@@ -4048,8 +4277,10 @@ function readLiveMvuStatData() {
     try {
       const helper = getHelper();
       if (helper && typeof helper.getVariables === 'function') {
-        const res = helper.getVariables({ type: 'message' });
-        live = extractStatDataFromBox(res);
+        const lastId = typeof helper.getLastMessageId === 'function' ? helper.getLastMessageId() : 'latest';
+        if (lastId !== null && lastId !== undefined) {
+          live = extractNonEmptyStatData(helper.getVariables({ type: 'message', message_id: lastId }));
+        }
       }
     } catch {}
   }
@@ -4057,23 +4288,35 @@ function readLiveMvuStatData() {
   if (!live) {
     try {
       const ctx = getSTContext();
-      if (ctx && Array.isArray(ctx.chat)) {
-        for (let i = ctx.chat.length - 1; i >= 0; i--) {
-          const mes = ctx.chat[i];
-          if (!mes || typeof mes !== 'object') continue;
-          const swipeId = Number.isInteger(mes.swipe_id) ? mes.swipe_id : 0;
-          const vars = mes.variables;
-          if (Array.isArray(vars)) {
-            live = extractStatDataFromBox(vars[swipeId]) || extractStatDataFromBox(vars[0]);
-          } else if (vars && typeof vars === 'object') {
-            live = extractStatDataFromBox(vars[swipeId]) || extractStatDataFromBox(vars);
-          }
-          if (!live && mes.extra) live = extractStatDataFromBox(mes.extra.variables);
-          if (live) break;
-        }
+      if (ctx) {
+        live = extractLiveStatDataFromChat(ctx.chat, null);
       }
-      if (!live && ctx?.chatMetadata) {
-        live = extractStatDataFromBox(ctx.chatMetadata.variables);
+    } catch {}
+  }
+
+  if (!live) {
+    try {
+      const helper = getHelper();
+      if (helper && typeof helper.getVariables === 'function') {
+        live = extractNonEmptyStatData(helper.getVariables({ type: 'chat' }));
+      }
+    } catch {}
+  }
+
+  if (!live) {
+    try {
+      const mvu = globalThis.Mvu;
+      if (mvu && typeof mvu.getMvuData === 'function') {
+        live = extractNonEmptyStatData(mvu.getMvuData({ type: 'chat' }));
+      }
+    } catch {}
+  }
+
+  if (!live) {
+    try {
+      const ctx = getSTContext();
+      if (ctx?.chatMetadata) {
+        live = extractNonEmptyStatData(ctx.chatMetadata.variables);
       }
     } catch {}
   }
@@ -4386,10 +4629,32 @@ function rebuildDatabaseAndRelink() {
   updateSettingsPanelUI();
   relinkAllMessages();
   if (state.modal.isOpen) {
-    const y = state.modal.bodyEl.scrollTop;
-    if (state.modal.viewMode === 'directory') renderDirectoryView();
-    else if (state.modal.viewMode === 'worldview') renderWorldviewView();
-    state.modal.bodyEl.scrollTop = y;
+    const m = state.modal;
+    const y = m.bodyEl.scrollTop;
+    if (m.viewMode === 'directory') {
+      renderDirectoryView();
+      m.bodyEl.scrollTop = y;
+    } else if (m.viewMode === 'worldview') {
+      renderWorldviewView();
+      m.bodyEl.scrollTop = y;
+    } else if (m.viewMode === 'entry') {
+      const refreshedGroup = m.currentStageGroupKey ? state.db.stageGroups?.get(m.currentStageGroupKey) : null;
+      if (refreshedGroup) {
+        m.currentEntryId = refreshedGroup.entries[0]?.id || m.currentEntryId;
+      }
+      const curEntry = state.db.entryMap.get(m.currentEntryId);
+      if (curEntry) {
+        m.footLeftEl.textContent = formatBookDisplayName(curEntry.bookName);
+        m.footLeftEl.title = curEntry.bookName;
+        m.footRightEl.textContent = curEntry.linkActive
+          ? '正文画线：已开启'
+          : `正文画线：已静默（${curEntry.muteReason || '未启用'}）`;
+        renderCurrentEntryBody();
+        m.bodyEl.scrollTop = y;
+      } else {
+        openPage('directory', m.opener);
+      }
+    }
   }
 }
 
@@ -5298,8 +5563,9 @@ function renderCurrentEntryBody() {
     if (lockSpoilers && probeClean.hasEjsConditional) m.showingRaw = false;
   }
 
+  const sliceSourceText = m.showingRaw ? probeClean.text : prepared.text;
   const slice = (settings.focusSubEntries && m.focusAlias)
-    ? extractSubEntrySlice(probeClean.text, m.focusAlias, entry.title, {
+    ? extractSubEntrySlice(sliceSourceText, m.focusAlias, entry.title, {
         entryDisplay: entry.display,
         entryFullName: entry.fullName,
         honorificSuffixes: splitWordList(settings.honorificSuffixes),
@@ -5958,7 +6224,7 @@ function renderWorldviewView() {
           openBtn.textContent = '查看原文';
           openBtn.addEventListener('click', () => {
             rememberView();
-            showEntryById(item.id);
+            showEntryById(item.id, m.opener, false);
           });
           const cardBody = document.createElement('div');
           cardBody.className = 'wblp-wv-detail-body';
@@ -5966,7 +6232,15 @@ function renderWorldviewView() {
           const ensureBodyRendered = () => {
             if (rendered) return;
             rendered = true;
-            renderRichLoreText(cardBody, item.detailText, item.id);
+            const extraExcludeIds = item.stageGroupKey
+              ? (state.db.stageGroups?.get(item.stageGroupKey)?.entryIds || [])
+              : [];
+            renderRichLoreText(
+              cardBody,
+              item.detailText,
+              item.id,
+              extraExcludeIds.length ? { extraExcludeIds } : null,
+            );
           };
           if (!startCollapsed) ensureBodyRendered();
 

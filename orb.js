@@ -53,10 +53,10 @@ export function createOrb({ getSettings, saveSettings, onOpen }) {
     const vw = vv?.width || document.documentElement.clientWidth || window.innerWidth;
     const vh = vv?.height || document.documentElement.clientHeight || window.innerHeight;
     const style = getComputedStyle(safe);
-    const left = sx + parseFloat(style.paddingLeft);
-    const right = sx + vw - parseFloat(style.paddingRight);
-    let top = sy + parseFloat(style.paddingTop) + 5;
-    let bottom = sy + vh - parseFloat(style.paddingBottom) - 5;
+    const left = sx + (parseFloat(style.paddingLeft) || 0);
+    const right = sx + vw - (parseFloat(style.paddingRight) || 0);
+    let top = sy + (parseFloat(style.paddingTop) || 0) + 5;
+    let bottom = sy + vh - (parseFloat(style.paddingBottom) || 0) - 5;
 
     const bars = document.querySelectorAll('#top-bar, #top-settings-holder, #send_form, #send_textarea, #form_sheld');
     for (const bar of observed) {

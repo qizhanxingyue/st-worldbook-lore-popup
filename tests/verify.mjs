@@ -14,8 +14,11 @@ import {
   mergeSettings,
   normalizeRawEntry,
   buildLoreDatabase,
+  extractNonEmptyStatData,
+  extractLiveStatDataFromChat,
   deepMergeStatData,
   resolveStagedGroupState,
+  resolveEjsTemplate,
   prepareEntryContent,
   extractSubEntrySlice,
   parseEntryTitle,
@@ -726,4 +729,126 @@ console.log('\n=== 8. 多段式分层标题、EJS getwi 受控休眠唤醒与 MV
   }
 
   console.log('PASS: 多段式分层标题、EJS 受控休眠自动唤醒、MVU 好感度合并与 EJS 分支防剧透全部通过。');
+}
+
+console.log('\n=== 9. v1.2.4 边界缺陷回归校验（MVU 空变量壳跳过 / EJS 短路值与同标签分支 / SVG 隔离 / 摘要标点） ===');
+{
+  // 1) MVU 新楼层空变量壳跳过 + swipe_id + chatMetadata 兜底
+  assert.equal(extractNonEmptyStatData(null), null);
+  assert.equal(extractNonEmptyStatData({ stat_data: {} }), null, '空 stat_data: {} 占位壳不应被误判为有效状态');
+  assert.equal(extractNonEmptyStatData({ statData: {} }), null, '空驼峰 statData: {} 也不应被误判为有效状态');
+  assert.deepEqual(extractNonEmptyStatData({ statData: { 好感: 80 } }), { 好感: 80 });
+
+  const mockChat = [
+    { is_user: false, swipe_id: 0, variables: [{ stat_data: { 角色: { 丽芙: { 对玩家关系: { 好感度: 50 } } } } }] },
+    {
+      is_user: false,
+      swipe_id: 1,
+      variables: [
+        { stat_data: { 角色: { 丽芙: { 对玩家关系: { 好感度: 55 } } } } },
+        { stat_data: { 角色: { 丽芙: { 对玩家关系: { 好感度: 86 } } } } },
+      ],
+    },
+    // 刚发送的最新用户消息或流式占位层带有空 stat_data: {}
+    { is_user: true, swipe_id: 0, variables: [{ stat_data: {} }] },
+  ];
+  const liveFromFloors = extractLiveStatDataFromChat(mockChat, { variables: { stat_data: { 角色: { 丽芙: { 对玩家关系: { 好感度: 10 } } } } } });
+  assert.equal(liveFromFloors.角色.丽芙.对玩家关系.好感度, 86, '最新楼层为空变量壳时应自动上溯读取上一层当前 swipe 的真实好感度');
+
+  const liveFromChatMeta = extractLiveStatDataFromChat(
+    [{ is_user: true, variables: [{ stat_data: {} }] }],
+    { variables: { stat_data: { 全局阶段: '第二幕' } } },
+  );
+  assert.equal(liveFromChatMeta.全局阶段, '第二幕', '所有楼层均无非空 stat_data 时应回退读取 chatMetadata.variables');
+
+  // 2) EJS 短路求值（|| / ?? / && / 三元）与同标签“赋值 + if”分支防剧透
+  const sameTagDefault = resolveEjsTemplate(
+    "<% var s = _gv('a.b') || '默认阶段'; if (s === '默认阶段') { %>命中<% } else { %>漏掉<% } %>",
+    {},
+    true,
+  );
+  assert.equal(sameTagDefault.text, '命中', '同标签内 var + || 默认值 + if 应精准只输出命中分支，绝不同时倾倒两分支');
+  assert.equal(sameTagDefault.hasEjsConditional, true);
+
+  const sameTagOverride = resolveEjsTemplate(
+    "<% var s = _gv('a.b') || '默认阶段'; if (s === '默认阶段') { %>命中<% } else { %>进阶:<%= s %><% } %>",
+    { a: { b: '破冰' } },
+    true,
+  );
+  assert.equal(sameTagOverride.text, '进阶:破冰', 'statData 命中时 || 应返回实际左操作数并支持 <%= 变量 %> 输出');
+
+  const sepTagDefault = resolveEjsTemplate(
+    "<% var s = _gv('a.b') || '默认阶段'; %><% if (s === '默认阶段') { %>命中<% } else { %>漏掉<% } %>",
+    {},
+    true,
+  );
+  assert.equal(sepTagDefault.text, '命中', '跨标签 var s = _gv(...) || 默认值 不应被误转为布尔 true');
+
+  const asiAndNullish = resolveEjsTemplate(
+    "<%\nvar lv = _gv('num') ?? 0\nvar tag = (lv >= 60) ? '高好感' : ('初识' || '兜底')\nif (tag === '高好感') {\n-%>解锁<% } else { %>锁定:<%= tag %><% } %>",
+    {},
+    true,
+  );
+  assert.equal(asiAndNullish.text, '锁定:初识', '无分号换行 ASI、?? 空值合并、三元表达式与引号字面量短路应全部正确求值');
+
+  const unlockedView = resolveEjsTemplate(
+    "<% var s = _gv('a.b') || '默认'; if (s === '进阶') { %>隐藏底牌<% } else { %>表层<% } %>",
+    {},
+    false,
+  );
+  assert.ok(unlockedView.text.includes('隐藏底牌') && unlockedView.text.includes('表层'), '关闭防剧透锁时应完整保留所有分支文本');
+  assert.equal(unlockedView.hasEjsConditional, true);
+
+  // 3) 带空格英文角色名在检索控制器 _默认好感 / _好感阈值 中的识别
+  const enEntries = [
+    normalizeRawEntry({
+      uid: 1,
+      comment: '[mvu_plot]控制器',
+      enabled: true,
+      constant: true,
+      content: `<%
+        var _扫描表 = [['Alice Margatroid', ['七色人偶师']]];
+        var _默认好感 = { 'Alice Margatroid': 65 };
+        var _好感阈值 = { 'Alice Margatroid': [60, 85] };
+        for (var i = 0; i < 3; i++) getwi('角色档｜' + _who + '｜' + i);
+      %>`,
+    }, '英文名测试书', 0),
+    normalizeRawEntry({ uid: 2, comment: '角色档｜Alice Margatroid｜01表层', enabled: false, constant: false, content: '定位：魔法森林的人偶师。\n评级：S级。' }, '英文名测试书', 1),
+    normalizeRawEntry({ uid: 3, comment: '角色档｜Alice Margatroid｜02中层', enabled: false, constant: false, content: '中层设定：人偶工坊日常。' }, '英文名测试书', 2),
+    normalizeRawEntry({ uid: 4, comment: '角色档｜Alice Margatroid｜03底层', enabled: false, constant: false, content: '底层机密：魔界往事。' }, '英文名测试书', 3),
+  ];
+  const enDb = buildLoreDatabase(enEntries, { includeDisabled: false }, 'char::en_space');
+  assert.ok(enDb.aliasIndex.has('Alice Margatroid') && enDb.aliasIndex.has('七色人偶师'));
+  const aliceGroup = [...enDb.stageGroups.values()][0];
+  const aliceState = resolveStagedGroupState(aliceGroup, {}, enDb.routing, true);
+  assert.equal(aliceState.affection, 65, '带空格引号角色名应正确解析默认好感 65');
+  assert.equal(aliceState.unlockedCount, 2, '带空格引号角色名好感 65（阈值 60/85）应解锁前 2 层');
+  assert.equal(aliceState.nextGate, 85);
+
+  // 4) 世界观简明版多要点串联不出现 "。；" 重叠标点
+  const enWv = buildWorldviewSummary(enDb.entries, {
+    statData: {},
+    routing: enDb.routing,
+    stageGroups: enDb.stageGroups,
+    lockAffectionSpoilers: true,
+  });
+  const aliceItem = enWv.categories.flatMap(c => c.items).find(it => it.title === 'Alice Margatroid');
+  assert.ok(aliceItem && !aliceItem.brief.includes('。；'), `简明版摘要不应出现 "。；" 叠字标点（实际：${aliceItem?.brief}）`);
+  assert.ok(aliceItem.brief.includes('人偶师；评级：S级'), '短句串联应自动去重句号后以分号衔接');
+
+  // 5) index.js / orb.js / capability-contract.json 静态契约回归核验
+  const indexSrc = source('index.js');
+  assert.match(indexSrc, /'svg',\s*'math'/, 'SKIP_SELECTOR 应排除内联 svg 与 math 节点');
+  assert.match(indexSrc, /getVariables\(\{\s*type:\s*'message',\s*message_id:/, '酒馆助手楼层变量读取应显式传入 message_id');
+  assert.match(indexSrc, /getVariables\(\{\s*type:\s*'chat'\s*\}\)/, '应支持 chat 级变量读取兜底');
+  assert.match(indexSrc, /m\.viewMode\s*===\s*'entry'/, '世界书更新重绘应覆盖已打开的 entry 详情视图');
+
+  const orbSrc = source('orb.js');
+  assert.equal((orbSrc.match(/parseFloat\(style\.padding(?:Left|Right|Top|Bottom)\)\s*\|\|\s*0/g) || []).length, 4, 'orb.js 四向安全区内边距应全部具备 || 0 防 NaN 保护');
+
+  const capContract = JSON.parse(source('capability-contract.json'));
+  const capSymbols = new Set((capContract.requirements || []).map(r => r.symbol));
+  assert.ok(capSymbols.has('Mvu.getMvuData') && capSymbols.has('TavernHelper.getVariables'), 'capability-contract.json 应完整登记可选变量读取能力与降级说明');
+
+  console.log('PASS: v1.2.4 全部边界缺陷与契约加固回归校验通过。');
 }

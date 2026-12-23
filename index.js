@@ -19,6 +19,8 @@ import {
   getCardProfile,
   normalizeRawEntry,
   buildLoreDatabase,
+  extractNonEmptyStatData,
+  extractLiveStatDataFromChat,
   deepMergeStatData,
   resolveStagedGroupState,
   prepareEntryContent,
@@ -38,7 +40,7 @@ const RAW_MANIFEST_BASE = 'https://raw.githubusercontent.com/qizhanxingyue/st-wo
 // 跳过代码块、按钮、链接、输入框，以及原版单卡脚本已包裹的 [data-wb-lore-link]（和平共处不重包）
 const SKIP_SELECTOR = [
   'script', 'style', 'noscript', 'pre', 'code', 'textarea', 'select', 'option',
-  'button', 'a', 'iframe', 'summary', '.ap-upd-wrap',
+  'button', 'a', 'iframe', 'summary', 'svg', 'math', '.ap-upd-wrap',
   '[contenteditable="true"]', '[data-wblp-link]', '[data-wblp-skip]',
   '[data-wb-lore-link]', '[data-wb-lore-skip]',
 ].join(',');
@@ -148,16 +150,8 @@ function getHelper() {
   }
 }
 
-function extractStatDataFromBox(box) {
-  if (!box || typeof box !== 'object') return null;
-  if (box.stat_data && typeof box.stat_data === 'object' && !Array.isArray(box.stat_data)) {
-    return box.stat_data;
-  }
-  return null;
-}
-
 /**
- * 只读读取当前会话的最新 MVU `stat_data`（自动合并世界书 `[InitVar]` 初始默认值，不写任何宿主状态）
+ * 只读读取当前会话的最新 MVU `stat_data`（自动跳过新楼层空变量壳、合并世界书 `[InitVar]` 初始默认值，不写任何宿主状态）
  */
 function readLiveMvuStatData() {
   const base = state.db.routing?.initStatData || null;
@@ -166,8 +160,7 @@ function readLiveMvuStatData() {
   try {
     const mvu = globalThis.Mvu;
     if (mvu && typeof mvu.getMvuData === 'function') {
-      const res = mvu.getMvuData({ type: 'message', message_id: 'latest' });
-      live = extractStatDataFromBox(res);
+      live = extractNonEmptyStatData(mvu.getMvuData({ type: 'message', message_id: 'latest' }));
     }
   } catch {}
 
@@ -175,8 +168,10 @@ function readLiveMvuStatData() {
     try {
       const helper = getHelper();
       if (helper && typeof helper.getVariables === 'function') {
-        const res = helper.getVariables({ type: 'message' });
-        live = extractStatDataFromBox(res);
+        const lastId = typeof helper.getLastMessageId === 'function' ? helper.getLastMessageId() : 'latest';
+        if (lastId !== null && lastId !== undefined) {
+          live = extractNonEmptyStatData(helper.getVariables({ type: 'message', message_id: lastId }));
+        }
       }
     } catch {}
   }
@@ -184,23 +179,35 @@ function readLiveMvuStatData() {
   if (!live) {
     try {
       const ctx = getSTContext();
-      if (ctx && Array.isArray(ctx.chat)) {
-        for (let i = ctx.chat.length - 1; i >= 0; i--) {
-          const mes = ctx.chat[i];
-          if (!mes || typeof mes !== 'object') continue;
-          const swipeId = Number.isInteger(mes.swipe_id) ? mes.swipe_id : 0;
-          const vars = mes.variables;
-          if (Array.isArray(vars)) {
-            live = extractStatDataFromBox(vars[swipeId]) || extractStatDataFromBox(vars[0]);
-          } else if (vars && typeof vars === 'object') {
-            live = extractStatDataFromBox(vars[swipeId]) || extractStatDataFromBox(vars);
-          }
-          if (!live && mes.extra) live = extractStatDataFromBox(mes.extra.variables);
-          if (live) break;
-        }
+      if (ctx) {
+        live = extractLiveStatDataFromChat(ctx.chat, null);
       }
-      if (!live && ctx?.chatMetadata) {
-        live = extractStatDataFromBox(ctx.chatMetadata.variables);
+    } catch {}
+  }
+
+  if (!live) {
+    try {
+      const helper = getHelper();
+      if (helper && typeof helper.getVariables === 'function') {
+        live = extractNonEmptyStatData(helper.getVariables({ type: 'chat' }));
+      }
+    } catch {}
+  }
+
+  if (!live) {
+    try {
+      const mvu = globalThis.Mvu;
+      if (mvu && typeof mvu.getMvuData === 'function') {
+        live = extractNonEmptyStatData(mvu.getMvuData({ type: 'chat' }));
+      }
+    } catch {}
+  }
+
+  if (!live) {
+    try {
+      const ctx = getSTContext();
+      if (ctx?.chatMetadata) {
+        live = extractNonEmptyStatData(ctx.chatMetadata.variables);
       }
     } catch {}
   }
@@ -513,10 +520,32 @@ function rebuildDatabaseAndRelink() {
   updateSettingsPanelUI();
   relinkAllMessages();
   if (state.modal.isOpen) {
-    const y = state.modal.bodyEl.scrollTop;
-    if (state.modal.viewMode === 'directory') renderDirectoryView();
-    else if (state.modal.viewMode === 'worldview') renderWorldviewView();
-    state.modal.bodyEl.scrollTop = y;
+    const m = state.modal;
+    const y = m.bodyEl.scrollTop;
+    if (m.viewMode === 'directory') {
+      renderDirectoryView();
+      m.bodyEl.scrollTop = y;
+    } else if (m.viewMode === 'worldview') {
+      renderWorldviewView();
+      m.bodyEl.scrollTop = y;
+    } else if (m.viewMode === 'entry') {
+      const refreshedGroup = m.currentStageGroupKey ? state.db.stageGroups?.get(m.currentStageGroupKey) : null;
+      if (refreshedGroup) {
+        m.currentEntryId = refreshedGroup.entries[0]?.id || m.currentEntryId;
+      }
+      const curEntry = state.db.entryMap.get(m.currentEntryId);
+      if (curEntry) {
+        m.footLeftEl.textContent = formatBookDisplayName(curEntry.bookName);
+        m.footLeftEl.title = curEntry.bookName;
+        m.footRightEl.textContent = curEntry.linkActive
+          ? '正文画线：已开启'
+          : `正文画线：已静默（${curEntry.muteReason || '未启用'}）`;
+        renderCurrentEntryBody();
+        m.bodyEl.scrollTop = y;
+      } else {
+        openPage('directory', m.opener);
+      }
+    }
   }
 }
 
@@ -1425,8 +1454,9 @@ function renderCurrentEntryBody() {
     if (lockSpoilers && probeClean.hasEjsConditional) m.showingRaw = false;
   }
 
+  const sliceSourceText = m.showingRaw ? probeClean.text : prepared.text;
   const slice = (settings.focusSubEntries && m.focusAlias)
-    ? extractSubEntrySlice(probeClean.text, m.focusAlias, entry.title, {
+    ? extractSubEntrySlice(sliceSourceText, m.focusAlias, entry.title, {
         entryDisplay: entry.display,
         entryFullName: entry.fullName,
         honorificSuffixes: splitWordList(settings.honorificSuffixes),
@@ -2085,7 +2115,7 @@ function renderWorldviewView() {
           openBtn.textContent = '查看原文';
           openBtn.addEventListener('click', () => {
             rememberView();
-            showEntryById(item.id);
+            showEntryById(item.id, m.opener, false);
           });
           const cardBody = document.createElement('div');
           cardBody.className = 'wblp-wv-detail-body';
@@ -2093,7 +2123,15 @@ function renderWorldviewView() {
           const ensureBodyRendered = () => {
             if (rendered) return;
             rendered = true;
-            renderRichLoreText(cardBody, item.detailText, item.id);
+            const extraExcludeIds = item.stageGroupKey
+              ? (state.db.stageGroups?.get(item.stageGroupKey)?.entryIds || [])
+              : [];
+            renderRichLoreText(
+              cardBody,
+              item.detailText,
+              item.id,
+              extraExcludeIds.length ? { extraExcludeIds } : null,
+            );
           };
           if (!startCollapsed) ensureBodyRendered();
 

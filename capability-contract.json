@@ -18,6 +18,20 @@
       "symbol": "TavernHelper.getWorldbook",
       "required": false,
       "fallback": "未安装酒馆助手时，自动改用 SillyTavern 原生 /api/worldinfo/get 接口与角色卡内置 character_book 读取世界书条目。"
+    },
+    {
+      "id": "mvu-stat-data",
+      "owner": "mvu",
+      "symbol": "Mvu.getMvuData",
+      "required": false,
+      "fallback": "未安装 MVU 运行时库时，自动降级至酒馆助手 getVariables 或只读扫描原生 chat[].variables / chatMetadata.variables 及世界书 [InitVar] 默认值。"
+    },
+    {
+      "id": "helper-variables",
+      "owner": "tavern-helper",
+      "symbol": "TavernHelper.getVariables",
+      "required": false,
+      "fallback": "未安装酒馆助手或当前楼层无附加变量时，自动回退只读扫描 SillyTavern 原生 chat[].variables / chatMetadata.variables 及世界书 [InitVar] 默认值。"
     }
   ]
 }
