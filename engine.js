@@ -9,11 +9,11 @@
  */
 
 export const EXTENSION_ID = 'st-worldbook-lore-popup';
-export const EXTENSION_VERSION = '1.2.6';
+export const EXTENSION_VERSION = '1.3.0';
 
 export const MASCOT_NAMES = Object.freeze([
-  '星卷法师', '银盾骑士', '森语精灵', '赤狐巫女', '观星学者', '幻彩药师',
   '暗夜龙姬', '霜晶龙姬', '绯冕龙姬', '暖杏猫娘', '圣辉龙姬', '黑角龙娘',
+  '叶瞬光', '星见雅', '仪玄',
 ]);
 export const MASCOT_COUNT = MASCOT_NAMES.length;
 
@@ -3102,6 +3102,855 @@ export function formatWorldviewMarkdown(summary, mode = 'brief') {
       }
     }
     lines.push('');
+  }
+
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/* ==================== 零 AI 设定关系图谱与世界书体检引擎 ==================== */
+
+const GRAPH_CATEGORY_ORDER = Object.freeze({
+  character: 0,
+  faction: 1,
+  geography: 2,
+  world: 3,
+  species_item: 4,
+  other: 5,
+});
+
+/**
+ * 零依赖快速中英混排 Token 估算器（结果标明为经验估算，同时配套展示精确字符数）
+ */
+export function estimateTokenCount(text) {
+  const src = String(text || '').trim();
+  if (!src) return 0;
+  let score = 0;
+  for (let i = 0; i < src.length; i++) {
+    const c = src.charCodeAt(i);
+    if (
+      (c >= 0x4e00 && c <= 0x9fff) ||
+      (c >= 0x3400 && c <= 0x4dbf) ||
+      (c >= 0x3040 && c <= 0x30ff) ||
+      (c >= 0xac00 && c <= 0xd7af)
+    ) {
+      score += 0.72;
+    } else if ((c >= 0x3000 && c <= 0x303f) || (c >= 0xff00 && c <= 0xffef)) {
+      score += 0.6;
+    } else if ((c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a)) {
+      score += 0.26;
+    } else if (c === 0x20 || c === 0x09) {
+      score += 0.12;
+    } else {
+      score += 0.45;
+    }
+  }
+  return Math.max(1, Math.ceil(score));
+}
+
+/**
+ * 零 AI 构建世界书设定关联关系图谱（基于已有 AliasTrie 扫描正文互提，自动跳过系统规则并遵守好感度防剧透）
+ */
+export function buildLoreRelationGraph(db, options = {}) {
+  const entries = Array.isArray(db?.entries) ? db.entries : [];
+  const trie = db?.trie || null;
+  const aliasIndex = db?.aliasIndex instanceof Map ? db.aliasIndex : new Map();
+  const stageGroups = db?.stageGroups instanceof Map ? db.stageGroups : null;
+  const routing = options.routing || db?.routing || null;
+  const statData = options.statData || null;
+  const lockSpoilers = options.lockAffectionSpoilers !== false;
+  const userName = options.userName || '你';
+  const charName = options.charName || '角色';
+  const categoryFilter = options.categoryFilter || 'all';
+  const onlyConnected = Boolean(options.onlyConnected);
+  const query = String(options.query || '').trim().toLowerCase();
+  const maxNodes = Math.max(6, Math.min(80, Number(options.maxNodes) || 42));
+
+  const allNodes = [];
+  const nodeMap = new Map();
+  const entryIdToNodeId = new Map();
+  const seenStageGroups = new Set();
+  const categoryCounts = {
+    world: 0,
+    geography: 0,
+    faction: 0,
+    character: 0,
+    species_item: 0,
+    other: 0,
+  };
+
+  for (const entry of entries) {
+    if (!entry) continue;
+    if (entry.autoMuted || EXTRA_SYSTEM_TITLE_RE.test(entry.fullName) || EXTRA_SYSTEM_TITLE_RE.test(entry.display)) {
+      continue;
+    }
+
+    if (entry.stageGroupKey && stageGroups && stageGroups.has(entry.stageGroupKey)) {
+      if (seenStageGroups.has(entry.stageGroupKey)) continue;
+      seenStageGroups.add(entry.stageGroupKey);
+
+      const group = stageGroups.get(entry.stageGroupKey);
+      const tierState = resolveStagedGroupState(group, statData, routing, lockSpoilers);
+      const bodies = [];
+      for (const layer of tierState.unlockedEntries) {
+        const prep = prepareEntryContent(layer.content, {
+          userName,
+          charName,
+          cleanPromptNoise: true,
+          statData,
+          lockAffectionSpoilers: lockSpoilers,
+        });
+        const cleaned = stripRoleplayMetaLines(prep.text);
+        if (cleaned && cleaned.length >= 3) bodies.push(cleaned);
+      }
+      const searchText = bodies.join('\n\n').trim();
+      if (!searchText) continue;
+
+      const lead = tierState.unlockedEntries[0] || entry;
+      const categoryKey = classifyLoreEntry(lead, searchText);
+      const memberIds = new Set(group.entryIds || tierState.unlockedEntries.map(e => e.id));
+      const keywords = [...new Set([...(lead.parts || []).slice(1), ...(lead.aliases || []), ...(lead.derivedAliases || [])])]
+        .filter(w => w && w !== group.title)
+        .slice(0, 6);
+
+      const node = {
+        id: lead.id,
+        stageGroupKey: group.key,
+        title: group.title,
+        fullName: group.title,
+        bookName: group.bookName,
+        strategyType: lead.strategyType,
+        categoryKey,
+        brief: extractBriefSummary(bodies[0] || searchText, group.title),
+        keywords,
+        memberIds,
+        searchText,
+        degree: 0,
+        outDegree: 0,
+        inDegree: 0,
+        mutualCount: 0,
+        neighbors: [],
+      };
+      allNodes.push(node);
+      nodeMap.set(node.id, node);
+      for (const mid of memberIds) entryIdToNodeId.set(mid, node.id);
+      categoryCounts[categoryKey] = (categoryCounts[categoryKey] || 0) + 1;
+      continue;
+    }
+
+    const prep = prepareEntryContent(entry.content, {
+      userName,
+      charName,
+      cleanPromptNoise: true,
+      statData,
+      lockAffectionSpoilers: lockSpoilers,
+    });
+    const searchText = stripRoleplayMetaLines(prep.text);
+    if (!searchText || searchText.length < 3) continue;
+
+    const categoryKey = classifyLoreEntry(entry, searchText);
+    const memberIds = new Set([entry.id]);
+    const keywords = [...new Set([...(entry.parts || []).slice(1), ...(entry.aliases || []), ...(entry.derivedAliases || [])])]
+      .filter(w => w && w !== entry.title && w !== entry.display)
+      .slice(0, 6);
+
+    const node = {
+      id: entry.id,
+      stageGroupKey: '',
+      title: entry.title || entry.display,
+      fullName: entry.fullName,
+      bookName: entry.bookName,
+      strategyType: entry.strategyType,
+      categoryKey,
+      brief: extractBriefSummary(searchText, entry.title || entry.display),
+      keywords,
+      memberIds,
+      searchText,
+      degree: 0,
+      outDegree: 0,
+      inDegree: 0,
+      mutualCount: 0,
+      neighbors: [],
+    };
+    allNodes.push(node);
+    nodeMap.set(node.id, node);
+    entryIdToNodeId.set(entry.id, node.id);
+    categoryCounts[categoryKey] = (categoryCounts[categoryKey] || 0) + 1;
+  }
+
+  // 扫描节点正文中的词库互提，构建有向引用表
+  const directedMap = new Map(); // "srcId->dstId" => { source, target, count, words: Set }
+  if (trie && trie.size && allNodes.length >= 2) {
+    for (const node of allNodes) {
+      const hits = trie.scan(node.searchText, node.memberIds);
+      if (!hits.length) continue;
+      for (const h of hits) {
+        const targetEntryIds = aliasIndex.get(h.alias) || [];
+        if (!targetEntryIds.length) continue;
+        const targetNodeIds = new Set();
+        for (const tid of targetEntryIds) {
+          const nid = entryIdToNodeId.get(tid);
+          if (nid && nid !== node.id) targetNodeIds.add(nid);
+        }
+        if (!targetNodeIds.size) continue;
+        // 若同名歧义词同时指向多个节点，仅当目标完整标题或唯一归属明确时才连边，防止伪关联
+        if (targetNodeIds.size > 1) {
+          const confirmed = [...targetNodeIds].filter(nid => {
+            const targetNode = nodeMap.get(nid);
+            return targetNode && targetNode.title.length >= 2 && node.searchText.includes(targetNode.title);
+          });
+          if (confirmed.length !== 1) continue;
+          targetNodeIds.clear();
+          targetNodeIds.add(confirmed[0]);
+        }
+        for (const dstId of targetNodeIds) {
+          const key = `${node.id}-->${dstId}`;
+          let rec = directedMap.get(key);
+          if (!rec) {
+            rec = { source: node.id, target: dstId, count: 0, words: new Set() };
+            directedMap.set(key, rec);
+          }
+          rec.count++;
+          if (rec.words.size < 4) rec.words.add(h.alias);
+        }
+      }
+    }
+  }
+
+  // 合并双向边并统计每个节点的度数与邻接详情
+  const pairMap = new Map();
+  for (const rec of directedMap.values()) {
+    const [a, b] = rec.source < rec.target ? [rec.source, rec.target] : [rec.target, rec.source];
+    const pairKey = `${a}--${b}`;
+    let edge = pairMap.get(pairKey);
+    if (!edge) {
+      edge = {
+        id: pairKey,
+        source: a,
+        target: b,
+        aToB: 0,
+        bToA: 0,
+        wordsAtoB: new Set(),
+        wordsBtoA: new Set(),
+      };
+      pairMap.set(pairKey, edge);
+    }
+    if (rec.source === a) {
+      edge.aToB += rec.count;
+      for (const w of rec.words) edge.wordsAtoB.add(w);
+    } else {
+      edge.bToA += rec.count;
+      for (const w of rec.words) edge.wordsBtoA.add(w);
+    }
+  }
+
+  const allEdges = [];
+  for (const rawEdge of pairMap.values()) {
+    const mutual = rawEdge.aToB > 0 && rawEdge.bToA > 0;
+    const source = rawEdge.aToB >= rawEdge.bToA ? rawEdge.source : rawEdge.target;
+    const target = source === rawEdge.source ? rawEdge.target : rawEdge.source;
+    const outCount = source === rawEdge.source ? rawEdge.aToB : rawEdge.bToA;
+    const inCount = source === rawEdge.source ? rawEdge.bToA : rawEdge.aToB;
+    const keywords = [...new Set([...rawEdge.wordsAtoB, ...rawEdge.wordsBtoA])].slice(0, 4);
+    const edge = {
+      id: rawEdge.id,
+      source,
+      target,
+      weight: outCount + inCount,
+      mutual,
+      direction: mutual ? 'both' : 'forward',
+      outCount,
+      inCount,
+      keywords,
+    };
+    allEdges.push(edge);
+
+    const srcNode = nodeMap.get(source);
+    const dstNode = nodeMap.get(target);
+    if (srcNode && dstNode) {
+      srcNode.degree++;
+      dstNode.degree++;
+      if (outCount > 0) {
+        srcNode.outDegree++;
+        dstNode.inDegree++;
+      }
+      if (inCount > 0) {
+        dstNode.outDegree++;
+        srcNode.inDegree++;
+      }
+      if (mutual) {
+        srcNode.mutualCount++;
+        dstNode.mutualCount++;
+      }
+      srcNode.neighbors.push({
+        id: dstNode.id,
+        title: dstNode.title,
+        categoryKey: dstNode.categoryKey,
+        relation: mutual ? 'mutual' : 'mentions',
+        weight: edge.weight,
+        keywords,
+      });
+      dstNode.neighbors.push({
+        id: srcNode.id,
+        title: srcNode.title,
+        categoryKey: srcNode.categoryKey,
+        relation: mutual ? 'mutual' : 'mentionedBy',
+        weight: edge.weight,
+        keywords,
+      });
+    }
+  }
+
+  for (const node of allNodes) {
+    node.neighbors.sort((x, y) =>
+      Number(y.relation === 'mutual') - Number(x.relation === 'mutual') ||
+      y.weight - x.weight ||
+      x.title.localeCompare(y.title, 'zh-CN'),
+    );
+  }
+
+  const rankNode = (a, b) =>
+    b.degree - a.degree ||
+    b.mutualCount - a.mutualCount ||
+    Number(b.strategyType === 'constant') - Number(a.strategyType === 'constant') ||
+    a.title.localeCompare(b.title, 'zh-CN');
+
+  const connectedCount = allNodes.filter(n => n.degree > 0).length;
+  const isolatedCount = allNodes.length - connectedCount;
+  const mutualEdgeCount = allEdges.filter(e => e.mutual).length;
+
+  // 过滤当前画布节点（搜索命中时自动带上 1 跳直连邻居，形成局部关系子图）
+  let matched = allNodes.slice();
+  if (categoryFilter !== 'all') {
+    matched = matched.filter(n => n.categoryKey === categoryFilter);
+  }
+  if (query) {
+    const directHits = new Set();
+    for (const n of matched) {
+      const hay = [n.title, n.fullName, n.bookName, n.brief, ...n.keywords].join(' ').toLowerCase();
+      if (hay.includes(query)) directHits.add(n.id);
+    }
+    const expanded = new Set(directHits);
+    for (const id of directHits) {
+      const hitNode = nodeMap.get(id);
+      if (!hitNode) continue;
+      for (const nb of hitNode.neighbors) {
+        if (categoryFilter === 'all' || nodeMap.get(nb.id)?.categoryKey === categoryFilter) {
+          expanded.add(nb.id);
+        }
+      }
+    }
+    matched = matched.filter(n => expanded.has(n.id));
+  }
+  if (onlyConnected) {
+    matched = matched.filter(n => n.degree > 0);
+  }
+
+  matched.sort(rankNode);
+  const truncatedCount = Math.max(0, matched.length - maxNodes);
+  const visibleNodes = matched.slice(0, maxNodes).map(({ memberIds: _m, searchText: _s, ...pub }) => pub);
+  const visibleIdSet = new Set(visibleNodes.map(n => n.id));
+  const visibleEdges = allEdges
+    .filter(e => visibleIdSet.has(e.source) && visibleIdSet.has(e.target))
+    .sort((a, b) => Number(b.mutual) - Number(a.mutual) || b.weight - a.weight);
+
+  const topHubs = allNodes
+    .filter(n => n.degree > 0)
+    .sort(rankNode)
+    .slice(0, 6)
+    .map(n => ({ id: n.id, title: n.title, categoryKey: n.categoryKey, degree: n.degree, mutualCount: n.mutualCount }));
+
+  const strongPairs = allEdges
+    .slice()
+    .sort((a, b) => Number(b.mutual) - Number(a.mutual) || b.weight - a.weight)
+    .slice(0, 8)
+    .map(e => ({
+      ...e,
+      sourceTitle: nodeMap.get(e.source)?.title || e.source,
+      targetTitle: nodeMap.get(e.target)?.title || e.target,
+    }));
+
+  return {
+    nodes: visibleNodes,
+    edges: visibleEdges,
+    allNodeCount: allNodes.length,
+    connectedCount,
+    isolatedCount,
+    totalEdgeCount: allEdges.length,
+    mutualEdgeCount,
+    truncatedCount,
+    categoryCounts,
+    topHubs,
+    strongPairs,
+  };
+}
+
+/**
+ * 确定性星图力导向排布（无随机抖动，自动按分类扇区起势并用椭圆标签防重叠推开文字）
+ */
+export function computeGraphLayout(nodes, edges, width = 680, height = 410) {
+  const safeW = Math.max(320, Number(width) || 680);
+  const safeH = Math.max(260, Number(height) || 410);
+  const list = Array.isArray(nodes) ? nodes : [];
+  const edgeList = Array.isArray(edges) ? edges : [];
+  if (!list.length) return { width: safeW, height: safeH, nodes: [], edges: [] };
+
+  const cx = safeW / 2;
+  const cy = safeH / 2;
+  const padX = Math.min(72, Math.max(48, safeW * 0.1));
+  const padY = Math.min(50, Math.max(38, safeH * 0.11));
+  const rxMax = Math.max(80, safeW / 2 - padX);
+  const ryMax = Math.max(60, safeH / 2 - padY);
+
+  const clampPos = p => {
+    p.x = Math.max(padX, Math.min(safeW - padX, p.x));
+    p.y = Math.max(padY, Math.min(safeH - padY - 12, p.y));
+  };
+
+  if (list.length === 1) {
+    const only = { ...list[0], x: cx, y: cy, r: 16 };
+    return { width: safeW, height: safeH, nodes: [only], edges: [] };
+  }
+
+  const hasEdges = edgeList.length > 0;
+  const placed = list.map(n => ({
+    ...n,
+    x: cx,
+    y: cy,
+    vx: 0,
+    vy: 0,
+    r: Math.round(9 + Math.min(8, Math.sqrt(Math.max(0, n.degree || 0)) * 3.1)),
+  }));
+  const posById = new Map(placed.map(p => [p.id, p]));
+
+  const core = hasEdges ? placed.filter(p => p.degree > 0) : placed.slice();
+  const isolated = hasEdges ? placed.filter(p => p.degree === 0) : [];
+
+  // 1) 按分类扇区 + 中心度确定性初始化位置
+  core.sort((a, b) =>
+    (GRAPH_CATEGORY_ORDER[a.categoryKey] ?? 9) - (GRAPH_CATEGORY_ORDER[b.categoryKey] ?? 9) ||
+    b.degree - a.degree ||
+    a.id.localeCompare(b.id),
+  );
+  const maxDeg = Math.max(1, ...core.map(p => p.degree || 0));
+  core.forEach((p, idx) => {
+    const angle = (idx / Math.max(1, core.length)) * Math.PI * 2 - Math.PI / 2;
+    const centrality = hasEdges ? (p.degree / maxDeg) : 0;
+    const ringFactor = hasEdges
+      ? (isolated.length > 0 ? (0.28 + (1 - centrality) * 0.44) : (0.24 + (1 - centrality) * 0.6))
+      : (core.length <= 8 ? 0.68 : (idx % 2 === 0 ? 0.44 : 0.82));
+    p.x = cx + Math.cos(angle) * rxMax * ringFactor;
+    p.y = cy + Math.sin(angle) * ryMax * ringFactor;
+    clampPos(p);
+  });
+
+  // 2) 对连通核心节点执行轻量确定性力导向松弛
+  if (hasEdges && core.length >= 2) {
+    const activeEdges = edgeList
+      .map(e => ({ edge: e, a: posById.get(e.source), b: posById.get(e.target) }))
+      .filter(item => item.a && item.b);
+
+    const kArea = Math.sqrt((safeW * safeH) / Math.max(4, core.length));
+    const repulseK = kArea * kArea * 0.36;
+    const iterations = 80;
+
+    for (let iter = 0; iter < iterations; iter++) {
+      const temp = Math.max(2.5, (1 - iter / iterations) * 26);
+      for (const p of core) { p.vx = 0; p.vy = 0; }
+
+      // 节点斥力 + 椭圆标签防碰撞推力
+      for (let i = 0; i < core.length; i++) {
+        const a = core[i];
+        for (let j = i + 1; j < core.length; j++) {
+          const b = core[j];
+          let dx = a.x - b.x;
+          let dy = a.y - b.y;
+          if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
+            dx = (i % 2 === 0 ? 1 : -1) * 0.8;
+            dy = (j % 2 === 0 ? 1 : -1) * 0.8;
+          }
+          const distSq = dx * dx + dy * dy + 16;
+          const dist = Math.sqrt(distSq);
+          let force = repulseK / distSq;
+          // 标签防撞区（中文名宽约 88px、高约 46px）
+          const normEllip = (dx * dx) / (94 * 94) + (dy * dy) / (48 * 48);
+          if (normEllip < 1) {
+            force += (1 - normEllip) * 22;
+          }
+          const fx = (dx / dist) * force;
+          const fy = (dy / dist) * force;
+          a.vx += fx; a.vy += fy;
+          b.vx -= fx; b.vy -= fy;
+        }
+      }
+
+      // 关联边弹簧引力（双向互提拉得更紧凑）
+      for (const { edge, a, b } of activeEdges) {
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+        const ideal = edge.mutual ? Math.min(118, kArea * 0.82) : Math.min(152, kArea * 1.02);
+        const pull = (dist - ideal) * (edge.mutual ? 0.095 : 0.06);
+        const fx = (dx / dist) * pull;
+        const fy = (dy / dist) * pull;
+        a.vx += fx; a.vy += fy;
+        b.vx -= fx; b.vy -= fy;
+      }
+
+      // 柔和中心引力（枢纽节点略偏中央）
+      for (const p of core) {
+        const pullCenter = 0.025 + (p.degree / maxDeg) * 0.032;
+        p.vx += (cx - p.x) * pullCenter;
+        p.vy += (cy - p.y) * pullCenter;
+
+        const stepLen = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
+        if (stepLen > 0) {
+          const capped = Math.min(temp, stepLen);
+          p.x += (p.vx / stepLen) * capped;
+          p.y += (p.vy / stepLen) * capped;
+        }
+        clampPos(p);
+      }
+    }
+  }
+
+  // 3) 孤立节点整齐排布在外圈星轨，不挤占核心关系网
+  if (isolated.length) {
+    isolated.sort((a, b) =>
+      (GRAPH_CATEGORY_ORDER[a.categoryKey] ?? 9) - (GRAPH_CATEGORY_ORDER[b.categoryKey] ?? 9) ||
+      a.title.localeCompare(b.title, 'zh-CN'),
+    );
+    isolated.forEach((p, idx) => {
+      const angle = (idx / Math.max(1, isolated.length)) * Math.PI * 2 + Math.PI / 6;
+      p.x = cx + Math.cos(angle) * rxMax * 0.94;
+      p.y = cy + Math.sin(angle) * ryMax * 0.94;
+      clampPos(p);
+    });
+  }
+
+  // 4) 终局椭圆微调去重叠（保证中文标题清晰可读）
+  for (let pass = 0; pass < 14; pass++) {
+    let moved = false;
+    for (let i = 0; i < placed.length; i++) {
+      for (let j = i + 1; j < placed.length; j++) {
+        const a = placed[i];
+        const b = placed[j];
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        const minX = 84;
+        const minY = 44;
+        if (Math.abs(dx) < minX && Math.abs(dy) < minY) {
+          const pushX = ((dx >= 0 ? 1 : -1) * (minX - Math.abs(dx))) * 0.24;
+          const pushY = ((dy >= 0 ? 1 : -1) * (minY - Math.abs(dy))) * 0.28;
+          a.x += pushX; a.y += pushY;
+          b.x -= pushX; b.y -= pushY;
+          clampPos(a);
+          clampPos(b);
+          moved = true;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+
+  const outNodes = placed.map(({ vx: _vx, vy: _vy, ...n }) => ({
+    ...n,
+    x: Math.round(n.x * 10) / 10,
+    y: Math.round(n.y * 10) / 10,
+  }));
+  const finalById = new Map(outNodes.map(n => [n.id, n]));
+
+  const outEdges = edgeList
+    .map((e, idx) => {
+      const a = finalById.get(e.source);
+      const b = finalById.get(e.target);
+      if (!a || !b) return null;
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+      const bend = (idx % 2 === 0 ? 1 : -1) * Math.min(24, Math.max(8, dist * (e.mutual ? 0.08 : 0.12)));
+      const qx = mx - (dy / dist) * bend;
+      const qy = my + (dx / dist) * bend;
+      return {
+        ...e,
+        x1: a.x,
+        y1: a.y,
+        x2: b.x,
+        y2: b.y,
+        cx: Math.round(qx * 10) / 10,
+        cy: Math.round(qy * 10) / 10,
+      };
+    })
+    .filter(Boolean);
+
+  return { width: safeW, height: safeH, nodes: outNodes, edges: outEdges };
+}
+
+/**
+ * 只读世界书健康体检与估算 Token 占用排行（零修改、零 AI）
+ */
+export function auditWorldbookHealth(entries, options = {}) {
+  const list = Array.isArray(entries) ? entries : [];
+  const cardName = String(options.cardName || '当前角色卡').trim();
+  const heavyThreshold = Math.max(200, Number(options.heavyConstantTokenThreshold) || 800);
+
+  let enabledCount = 0;
+  let constantCount = 0;
+  let selectiveCount = 0;
+  let disabledCount = 0;
+  let systemCount = 0;
+  let ejsRoutedCount = 0;
+
+  let constantChars = 0;
+  let constantTokens = 0;
+  let selectiveChars = 0;
+  let selectiveTokens = 0;
+  let disabledChars = 0;
+  let disabledTokens = 0;
+
+  const bookMap = new Map();
+  const rankedRaw = [];
+  const emptySelectiveKeys = [];
+  const heavyConstants = [];
+  const emptyContents = [];
+  const keyBuckets = new Map(); // normKey => { displayKey, entries: [] }
+
+  for (const entry of list) {
+    if (!entry) continue;
+    const rawContent = String(entry.content || '').trim();
+    const charCount = rawContent.length;
+    const estTokens = estimateTokenCount(rawContent);
+    const isEnabled = Boolean(entry.enabled);
+    const isConstant = entry.strategyType === 'constant';
+    const isSystem = Boolean(entry.autoMuted);
+    const isEjsRouted = Boolean(entry.routedDormant || entry.ejsRouted);
+    const categoryKey = isSystem ? 'system' : classifyLoreEntry(entry, rawContent);
+
+    if (isSystem) systemCount++;
+    if (isEjsRouted) ejsRoutedCount++;
+
+    if (!isEnabled) {
+      disabledCount++;
+      disabledChars += charCount;
+      disabledTokens += estTokens;
+    } else {
+      enabledCount++;
+      if (isConstant) {
+        constantCount++;
+        constantChars += charCount;
+        constantTokens += estTokens;
+      } else {
+        selectiveCount++;
+        selectiveChars += charCount;
+        selectiveTokens += estTokens;
+      }
+    }
+
+    const bName = entry.bookName || '未命名世界书';
+    let bRec = bookMap.get(bName);
+    if (!bRec) {
+      bRec = { bookName: bName, entryCount: 0, constantCount: 0, selectiveCount: 0, disabledCount: 0, constantTokens: 0, activeTokens: 0 };
+      bookMap.set(bName, bRec);
+    }
+    bRec.entryCount++;
+    if (!isEnabled) bRec.disabledCount++;
+    else if (isConstant) {
+      bRec.constantCount++;
+      bRec.constantTokens += estTokens;
+      bRec.activeTokens += estTokens;
+    } else {
+      bRec.selectiveCount++;
+      bRec.activeTokens += estTokens;
+    }
+
+    const row = {
+      id: entry.id,
+      title: entry.title || entry.display || entry.fullName || '未命名条目',
+      fullName: entry.fullName || entry.display || '',
+      bookName: bName,
+      enabled: isEnabled,
+      strategyType: entry.strategyType,
+      isConstant,
+      isSystem,
+      isEjsRouted,
+      categoryKey,
+      stageGroupKey: entry.stageGroupKey || '',
+      keys: Array.isArray(entry.keys) ? entry.keys.slice() : [],
+      charCount,
+      estTokens,
+      shareOfActive: 0,
+      shareOfConstant: 0,
+    };
+    rankedRaw.push(row);
+
+    // 体检项 1：绿灯空触发词（启用、绿灯、非 EJS 路由、非系统条、无关键词）
+    if (isEnabled && !isConstant && !isEjsRouted && !isSystem && row.keys.length === 0) {
+      emptySelectiveKeys.push(row);
+    }
+
+    // 体检项 2：高占用常驻蓝灯（每轮必发上下文大户）
+    if (isEnabled && isConstant && estTokens >= heavyThreshold) {
+      heavyConstants.push(row);
+    }
+
+    // 体检项 3：空正文或极短占位条目
+    if (isEnabled && charCount < 10) {
+      emptyContents.push(row);
+    }
+
+    // 收集启用条目的触发词用于检测撞车
+    if (isEnabled && row.keys.length) {
+      const seenInEntry = new Set();
+      for (const rawKey of row.keys) {
+        const cleanK = trimQuotes(String(rawKey || '').trim());
+        if (!cleanK || /^\/.+\/[a-z]*$/i.test(cleanK)) continue;
+        const normK = cleanK.toLowerCase();
+        if (seenInEntry.has(normK)) continue;
+        seenInEntry.add(normK);
+        let bucket = keyBuckets.get(normK);
+        if (!bucket) {
+          bucket = { keyword: cleanK, entries: [] };
+          keyBuckets.set(normK, bucket);
+        }
+        bucket.entries.push(row);
+      }
+    }
+  }
+
+  const activeChars = constantChars + selectiveChars;
+  const activeTokens = constantTokens + selectiveTokens;
+
+  for (const row of rankedRaw) {
+    if (row.enabled && activeTokens > 0) {
+      row.shareOfActive = Math.round((row.estTokens / activeTokens) * 1000) / 10;
+    }
+    if (row.enabled && row.isConstant && constantTokens > 0) {
+      row.shareOfConstant = Math.round((row.estTokens / constantTokens) * 1000) / 10;
+    }
+  }
+  rankedRaw.sort((a, b) => b.estTokens - a.estTokens || b.charCount - a.charCount || a.title.localeCompare(b.title, 'zh-CN'));
+  heavyConstants.sort((a, b) => b.estTokens - a.estTokens);
+
+  // 体检项 4：触发词撞车（自动排除同一好感度分层角色组内部共用的触发词）
+  const keyCollisions = [];
+  for (const bucket of keyBuckets.values()) {
+    if (bucket.entries.length < 2) continue;
+    const distinctEntities = new Set(bucket.entries.map(e => e.stageGroupKey ? `sg::${e.stageGroupKey}` : e.id));
+    if (distinctEntities.size < 2) continue;
+    const combinedTokens = bucket.entries.reduce((acc, e) => acc + e.estTokens, 0);
+    const greenCount = bucket.entries.filter(e => !e.isConstant).length;
+    keyCollisions.push({
+      keyword: bucket.keyword,
+      count: bucket.entries.length,
+      greenCount,
+      combinedTokens,
+      entries: bucket.entries.slice().sort((a, b) => b.estTokens - a.estTokens),
+    });
+  }
+  keyCollisions.sort((a, b) => b.count - a.count || b.combinedTokens - a.combinedTokens || a.keyword.localeCompare(b.keyword, 'zh-CN'));
+
+  const bookBreakdown = [...bookMap.values()].sort((a, b) => b.activeTokens - a.activeTokens || b.entryCount - a.entryCount);
+  const issueCount = emptySelectiveKeys.length + keyCollisions.length + heavyConstants.length + emptyContents.length;
+  const level = issueCount === 0
+    ? 'good'
+    : (emptySelectiveKeys.length > 0 || constantTokens >= 6000 || issueCount >= 5 ? 'attention' : 'notice');
+  const headline = issueCount === 0
+    ? `体检良好：未发现绿灯空词或触发词撞车，常驻蓝灯每轮约 ${constantTokens.toLocaleString('en-US')} Token。`
+    : `发现 ${issueCount} 项可优化提醒，常驻蓝灯每轮必发约 ${constantTokens.toLocaleString('en-US')} Token。`;
+
+  return {
+    cardName,
+    level,
+    headline,
+    issueCount,
+    heavyThreshold,
+    totals: {
+      totalEntries: list.length,
+      enabledCount,
+      constantCount,
+      selectiveCount,
+      disabledCount,
+      systemCount,
+      ejsRoutedCount,
+      constantChars,
+      constantTokens,
+      selectiveChars,
+      selectiveTokens,
+      disabledChars,
+      disabledTokens,
+      activeChars,
+      activeTokens,
+    },
+    bookBreakdown,
+    tokenRanking: rankedRaw,
+    issues: {
+      emptySelectiveKeys,
+      keyCollisions,
+      heavyConstants,
+      emptyContents,
+    },
+  };
+}
+
+/**
+ * 将世界书体检与 Token 排行导出为 Markdown 报告
+ */
+export function formatAuditMarkdown(audit) {
+  if (!audit || !audit.totals) {
+    return '# 世界书体检报告\n\n当前暂无可供体检的世界书条目。';
+  }
+  const t = audit.totals;
+  const lines = [
+    `# ${audit.cardName || '当前角色卡'} · 世界书体检与 Token 占用报告`,
+    '',
+    `> ${audit.headline}（Token 为本地中英混排经验估算，不同模型分词略有差异）`,
+    '',
+    '## 一、上下文开销总览',
+    `- 总收录条目：**${t.totalEntries} 条**（启用 ${t.enabledCount} 条：常驻蓝灯 ${t.constantCount} / 绿灯触发 ${t.selectiveCount}；停用 ${t.disabledCount} 条）`,
+    `- **常驻蓝灯底噪（每轮必发）**：约 **${t.constantTokens} Token**（${t.constantChars} 字）`,
+    `- **绿灯触发总池（按需触发）**：约 **${t.selectiveTokens} Token**（${t.selectiveChars} 字）`,
+    `- **全部启用条目合计**：约 **${t.activeTokens} Token**（${t.activeChars} 字）`,
+    '',
+    '## 二、Token 占用排行（前 10）',
+  ];
+
+  const top10 = (audit.tokenRanking || []).filter(r => r.enabled).slice(0, 10);
+  if (!top10.length) {
+    lines.push('- 暂无已启用的世界书条目。');
+  } else {
+    top10.forEach((r, idx) => {
+      const lamp = r.isConstant ? '蓝灯常驻' : '绿灯触发';
+      lines.push(`${idx + 1}. **${r.title}**（${lamp} · ${r.bookName}）— 约 ${r.estTokens} Token / ${r.charCount} 字（占活跃 ${r.shareOfActive}%）`);
+    });
+  }
+
+  lines.push('', '## 三、异常与优化提醒');
+  const { emptySelectiveKeys, keyCollisions, heavyConstants, emptyContents } = audit.issues;
+  if (!audit.issueCount) {
+    lines.push('- 未发现绿灯空触发词、触发词撞车、超重常驻条目或空正文占位。');
+  } else {
+    if (emptySelectiveKeys.length) {
+      lines.push(`### 1. 绿灯空触发词（${emptySelectiveKeys.length} 条，原生态几乎不会触发）`);
+      for (const r of emptySelectiveKeys) lines.push(`- ${r.title}（${r.bookName}）`);
+    }
+    if (keyCollisions.length) {
+      lines.push(`### 2. 触发词撞车（${keyCollisions.length} 组）`);
+      for (const c of keyCollisions.slice(0, 15)) {
+        const names = c.entries.map(e => `${e.title}[${e.isConstant ? '蓝灯' : '绿灯'}]`).join('、');
+        lines.push(`- 关键词「**${c.keyword}**」同时命中 ${c.count} 条（合并约 ${c.combinedTokens} Token）：${names}`);
+      }
+    }
+    if (heavyConstants.length) {
+      lines.push(`### 3. 高占用常驻蓝灯（≥ ${audit.heavyThreshold} Token，共 ${heavyConstants.length} 条）`);
+      for (const r of heavyConstants) {
+        lines.push(`- **${r.title}**（${r.bookName}）— 约 ${r.estTokens} Token（${r.charCount} 字）`);
+      }
+    }
+    if (emptyContents.length) {
+      lines.push(`### 4. 空正文或极短占位（${emptyContents.length} 条）`);
+      for (const r of emptyContents) lines.push(`- ${r.title}（${r.bookName}，${r.charCount} 字）`);
+    }
   }
 
   return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();

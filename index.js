@@ -30,6 +30,11 @@ import {
   buildWorldviewSummary,
   formatWorldviewMarkdown,
   compareSemver,
+  WORLDVIEW_CATEGORIES,
+  buildLoreRelationGraph,
+  computeGraphLayout,
+  auditWorldbookHealth,
+  formatAuditMarkdown,
 } from './engine.js';
 
 const OVERLAY_ID = 'wblp-overlay';
@@ -114,7 +119,7 @@ const state = {
     isOpen: false,
     prevOverflow: '',
     vpCleanup: null,
-    viewMode: 'entry',     // 'entry' | 'chooser' | 'directory' | 'worldview' | 'settings'
+    viewMode: 'entry',     // 'entry' | 'chooser' | 'directory' | 'worldview' | 'insight' | 'settings'
     currentEntryId: null,
     currentStageGroupKey: '',
     showingRaw: false,
@@ -130,6 +135,14 @@ const state = {
     wvMode: 'brief',       // 'brief' | 'detailed'
     wvCategory: 'all',
     wvQuery: '',
+    insightMode: 'graph',  // 'graph' | 'audit'
+    graphCategory: 'all',
+    graphOnlyConnected: false,
+    graphQuery: '',
+    graphSelectedId: '',
+    auditFilter: 'enabled', // 'enabled' | 'constant' | 'selective' | 'all'
+    auditQuery: '',
+    auditLimit: 40,
   },
 };
 
@@ -635,6 +648,9 @@ function rebuildDatabaseAndRelink() {
     } else if (m.viewMode === 'worldview') {
       renderWorldviewView();
       m.bodyEl.scrollTop = y;
+    } else if (m.viewMode === 'insight') {
+      renderInsightView();
+      m.bodyEl.scrollTop = y;
     } else if (m.viewMode === 'entry') {
       const refreshedGroup = m.currentStageGroupKey ? state.db.stageGroups?.get(m.currentStageGroupKey) : null;
       if (refreshedGroup) {
@@ -920,6 +936,11 @@ const glyphs = {
   moon: 'M21 14A10 10 0 0110 3a9.5 9.5 0 1011 11zm-4-12v6m-3-3h6',
   sun: 'M17 12a5 5 0 11-10 0 5 5 0 0110 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1',
   power: 'M12 2v9m6.36-4.36a9 9 0 11-12.72 0',
+  network: 'M6 7a2.5 2.5 0 115 0 2.5 2.5 0 01-5 0zm10 4a2.5 2.5 0 115 0 2.5 2.5 0 01-5 0zM7 18a2.5 2.5 0 115 0 2.5 2.5 0 01-5 0zm3.6-9.6l5.6 1.9M9.3 9.4l.1 6.1m6.9-3.1l-4.6 4.1',
+  pulse: 'M3 12h4l2.5-6 4 12 2.5-6H21',
+  zoomIn: 'M11 8v6m-3-3h6m4 4l4 4m-2-9a7 7 0 11-14 0 7 7 0 0114 0z',
+  zoomOut: 'M8 11h6m4 4l4 4m-2-9a7 7 0 11-14 0 7 7 0 0114 0z',
+  warn: 'M12 4L3 19h18L12 4zm0 5v4.5m0 3h.01',
 };
 function ui(tag, cls, ...children) {
   const el = document.createElement(tag);
@@ -991,6 +1012,7 @@ function bindModalViewport() {
 const pages = [
   ['directory', '档案目录', 'book'],
   ['worldview', '世界观总结', 'compass'],
+  ['insight', '图谱与体检', 'network'],
   ['settings', '设置与形象', 'settings'],
 ];
 
@@ -1011,6 +1033,7 @@ function openPage(key, opener = null, fromTab = false) {
   m.bodyEl.scrollTop = 0;
   if (key === 'directory') renderDirectoryView();
   else if (key === 'worldview') renderWorldviewView();
+  else if (key === 'insight') renderInsightView();
   else renderSettings();
   if (fromTab) focusQuiet(m.tabs.get(key));
 }
@@ -1112,7 +1135,8 @@ function ensureModal() {
     btn.id = 'wblp-tab-' + key;
     btn.setAttribute('aria-controls', 'wblp-page');
     btn.addEventListener('keydown', ev => {
-      const idx = { ArrowRight: (i + 1) % 3, ArrowLeft: (i + 2) % 3, Home: 0, End: 2 }[ev.key];
+      const len = pages.length;
+      const idx = { ArrowRight: (i + 1) % len, ArrowLeft: (i + len - 1) % len, Home: 0, End: len - 1 }[ev.key];
       if (typeof idx !== 'number') return;
       ev.preventDefault();
       openPage(pages[idx][0], m.opener, true);
@@ -2305,6 +2329,738 @@ function openWorldviewModal(opener = null, preferredMode = null) {
   openPage('worldview', opener);
 }
 
+/* ==================== 零 AI 设定关系图谱 & 世界书体检（第 4 标签：图谱与体检） ==================== */
+
+const GRAPH_CAT_META = Object.freeze({
+  character: { label: '人物', shortLabel: '人物' },
+  faction: { label: '势力', shortLabel: '势力' },
+  geography: { label: '地理', shortLabel: '地理' },
+  world: { label: '世界', shortLabel: '世界' },
+  species_item: { label: '事物', shortLabel: '事物' },
+  other: { label: '其他', shortLabel: '其他' },
+});
+
+function svgEl(tag, attrs = {}, text = '') {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+  }
+  if (text) node.textContent = text;
+  return node;
+}
+
+function trimNodeLabel(text, maxChars = 9) {
+  const s = String(text || '').trim();
+  if (s.length <= maxChars) return s;
+  return s.slice(0, maxChars - 1) + '…';
+}
+
+function formatNum(n) {
+  return (Number(n) || 0).toLocaleString('en-US');
+}
+
+function renderGraphSubView(host, identity, settings) {
+  const m = state.modal;
+  const statData = readLiveMvuStatData();
+  const baseOptions = {
+    userName: identity.userName,
+    charName: identity.charName,
+    statData,
+    routing: state.db.routing,
+    lockAffectionSpoilers: settings.lockAffectionSpoilers,
+    maxNodes: 42,
+  };
+
+  // 先用无筛选快照拿到全局分类计数
+  const baseGraph = buildLoreRelationGraph(state.db, baseOptions);
+  if (m.graphCategory !== 'all' && !(baseGraph.categoryCounts[m.graphCategory] > 0)) {
+    m.graphCategory = 'all';
+  }
+
+  const filterRow = block('wblp-dir-filters wblp-graph-filters');
+  const catOrder = ['character', 'faction', 'geography', 'world', 'species_item', 'other'];
+  const catChipEntries = [
+    ['all', '全部', baseGraph.allNodeCount],
+    ...catOrder
+      .filter(k => (baseGraph.categoryCounts[k] || 0) > 0)
+      .map(k => [k, GRAPH_CAT_META[k]?.shortLabel || k, baseGraph.categoryCounts[k]]),
+  ];
+
+  const onlyConnBtn = action('wblp-chip wblp-graph-conn-toggle', '仅看有关联', () => {
+    m.graphOnlyConnected = !m.graphOnlyConnected;
+    onlyConnBtn.setAttribute('aria-pressed', String(m.graphOnlyConnected));
+    renderGraphStage();
+  });
+  onlyConnBtn.setAttribute('aria-pressed', String(Boolean(m.graphOnlyConnected)));
+  onlyConnBtn.append(labelText('wblp-number', String(baseGraph.connectedCount)));
+
+  const selectCat = key => {
+    m.graphCategory = key;
+    for (const chip of filterRow.children) {
+      if (chip.dataset.filter) chip.setAttribute('aria-pressed', String(chip.dataset.filter === key));
+    }
+    renderGraphStage();
+  };
+  for (const [k, lbl, cnt] of catChipEntries) {
+    const chip = makeChip(k, lbl, cnt, m.graphCategory || 'all', selectCat);
+    if (k !== 'all') chip.dataset.graphCat = k;
+    filterRow.append(chip);
+  }
+  filterRow.append(onlyConnBtn);
+
+  const search = makeSearch(m.graphQuery || '', '搜索节点名称、别名或简介（自动展开直连星群）', val => {
+    m.graphQuery = val;
+    renderGraphStage();
+  });
+
+  const stageHost = block('wblp-graph-content');
+  host.append(block('wblp-graph-toolbar', search, filterRow), stageHost);
+
+  function renderGraphStage() {
+    stageHost.replaceChildren();
+    const graph = buildLoreRelationGraph(state.db, {
+      ...baseOptions,
+      categoryFilter: m.graphCategory || 'all',
+      onlyConnected: Boolean(m.graphOnlyConnected),
+      query: m.graphQuery || '',
+    });
+
+    if (!graph.allNodeCount) {
+      stageHost.append(block('wblp-empty', '当前会话暂无可分析的设定词条，请在设置中核对世界书来源。'));
+      return;
+    }
+    if (!graph.nodes.length) {
+      stageHost.append(block('wblp-empty', m.graphOnlyConnected
+        ? '当前筛选条件下没有正文互提的关联节点，可关闭「仅看有关联」查看全部设定节点。'
+        : '没有找到匹配的设定节点，试试换个关键词或分类。'));
+      return;
+    }
+
+    const layout = computeGraphLayout(graph.nodes, graph.edges, 680, 410);
+    const nodeById = new Map(layout.nodes.map(n => [n.id, n]));
+    if (m.graphSelectedId && !nodeById.has(m.graphSelectedId)) {
+      m.graphSelectedId = '';
+    }
+
+    // 1) 顶部汇总信息条
+    const statLine = `当前画布 ${layout.nodes.length} 个设定节点 · ${layout.edges.length} 条正文关联` +
+      (graph.mutualEdgeCount ? `（其中 ${graph.mutualEdgeCount} 条双向互提）` : '') +
+      (graph.truncatedCount > 0 ? ` · 已按枢纽度优选前 ${layout.nodes.length} 项（另有 ${graph.truncatedCount} 项可用搜索定位）` : '');
+    const metaBar = block('wblp-graph-meta', labelText('', statLine));
+
+    // 2) 星图交互画布
+    const stage = block('wblp-graph-stage');
+    const svg = svgEl('svg', {
+      class: 'wblp-graph-svg',
+      viewBox: `0 0 ${layout.width} ${layout.height}`,
+      role: 'img',
+      'aria-label': '世界书设定关系星图',
+    });
+
+    // 天文星盘背景同心圆与坐标十字线
+    const bgGroup = svgEl('g', { class: 'wblp-graph-bg', 'aria-hidden': 'true' });
+    const midX = layout.width / 2;
+    const midY = layout.height / 2;
+    for (const ratio of [0.22, 0.36, 0.47]) {
+      bgGroup.append(svgEl('circle', {
+        class: 'wblp-graph-orbit',
+        cx: midX,
+        cy: midY,
+        r: Math.round(Math.min(layout.width, layout.height) * ratio),
+      }));
+    }
+    bgGroup.append(
+      svgEl('line', { class: 'wblp-graph-axis', x1: 24, y1: midY, x2: layout.width - 24, y2: midY }),
+      svgEl('line', { class: 'wblp-graph-axis', x1: midX, y1: 20, x2: midX, y2: layout.height - 20 }),
+    );
+    svg.append(bgGroup);
+
+    const viewport = svgEl('g', { class: 'wblp-graph-viewport' });
+    const edgesLayer = svgEl('g', { class: 'wblp-graph-edges' });
+    const edgeLabelsLayer = svgEl('g', { class: 'wblp-graph-edge-labels' });
+    const nodesLayer = svgEl('g', { class: 'wblp-graph-nodes' });
+    viewport.append(edgesLayer, edgeLabelsLayer, nodesLayer);
+    svg.append(viewport);
+
+    // 渲染边
+    const edgeDomList = [];
+    for (const edge of layout.edges) {
+      const pathD = `M ${edge.x1} ${edge.y1} Q ${edge.cx} ${edge.cy} ${edge.x2} ${edge.y2}`;
+      const pathEl = svgEl('path', {
+        class: 'wblp-graph-edge' + (edge.mutual ? ' is-mutual' : ''),
+        d: pathD,
+        'data-source': edge.source,
+        'data-target': edge.target,
+        'stroke-width': edge.mutual ? 2.1 : Math.min(2.2, 1.25 + edge.weight * 0.2),
+      });
+      const tipText = edge.mutual
+        ? `双向互提（${edge.keywords.join(' / ') || '正文关联'}）`
+        : `正文提及（${edge.keywords.join(' / ') || '正文关联'}）`;
+      pathEl.append(svgEl('title', {}, tipText));
+      edgesLayer.append(pathEl);
+
+      // 聚焦选中节点时才显示弧线中点的关键词微标，避免画布杂乱
+      const kwLabel = edge.keywords[0] ? trimNodeLabel(edge.keywords[0], 7) : '';
+      let labelEl = null;
+      if (kwLabel) {
+        labelEl = svgEl('text', {
+          class: 'wblp-graph-edge-label',
+          x: Math.round((edge.x1 + 2 * edge.cx + edge.x2) / 4),
+          y: Math.round((edge.y1 + 2 * edge.cy + edge.y2) / 4) - 4,
+          'text-anchor': 'middle',
+        }, kwLabel);
+        edgeLabelsLayer.append(labelEl);
+      }
+      edgeDomList.push({ edge, pathEl, labelEl });
+    }
+
+    // 渲染节点
+    const nodeDomMap = new Map();
+    for (const node of layout.nodes) {
+      const g = svgEl('g', {
+        class: 'wblp-graph-node' + (node.degree >= 2 ? ' is-hub' : '') + (node.degree === 0 ? ' is-isolated' : ''),
+        transform: `translate(${node.x}, ${node.y})`,
+        'data-node-id': node.id,
+        'data-cat': node.categoryKey,
+        role: 'button',
+        tabindex: '0',
+        'aria-label': `${node.title}，${GRAPH_CAT_META[node.categoryKey]?.label || '设定'}，${node.degree} 处关联`,
+      });
+      g.append(svgEl('title', {}, `${node.title}（${GRAPH_CAT_META[node.categoryKey]?.label || '设定'} · ${node.degree} 处关联）\n单击聚焦关系，双击阅读全文`));
+      g.append(svgEl('circle', { class: 'wblp-node-halo', r: node.r + 6 }));
+      if (node.degree >= 2) {
+        g.append(svgEl('circle', { class: 'wblp-node-orbit', r: node.r + 3.5 }));
+      }
+      g.append(svgEl('circle', { class: 'wblp-node-core', r: node.r }));
+      g.append(svgEl('circle', { class: 'wblp-node-spark', cx: -node.r * 0.28, cy: -node.r * 0.28, r: Math.max(2, node.r * 0.22) }));
+      g.append(svgEl('text', {
+        class: 'wblp-node-label',
+        y: node.r + 14,
+        'text-anchor': 'middle',
+      }, trimNodeLabel(node.title, 9)));
+
+      g.addEventListener('click', ev => {
+        ev.stopPropagation();
+        selectGraphNode(m.graphSelectedId === node.id ? '' : node.id);
+      });
+      g.addEventListener('dblclick', ev => {
+        ev.stopPropagation();
+        rememberView();
+        showEntryById(node.id, m.opener, false);
+      });
+      g.addEventListener('keydown', ev => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          selectGraphNode(m.graphSelectedId === node.id ? '' : node.id);
+        }
+      });
+
+      nodesLayer.append(g);
+      nodeDomMap.set(node.id, g);
+    }
+
+    // 平移与缩放状态（按钮 + 拖动画布，滚轮留给弹窗正文滚动不劫持）
+    let zoom = 1;
+    let panX = 0;
+    let panY = 0;
+    const applyTransform = () => {
+      viewport.setAttribute(
+        'transform',
+        `translate(${midX + panX}, ${midY + panY}) scale(${zoom}) translate(${-midX}, ${-midY})`,
+      );
+    };
+    const setZoom = next => {
+      zoom = Math.max(0.65, Math.min(2.4, Math.round(next * 100) / 100));
+      applyTransform();
+    };
+    const resetView = () => {
+      zoom = 1;
+      panX = 0;
+      panY = 0;
+      applyTransform();
+    };
+
+    let dragState = null;
+    svg.addEventListener('pointerdown', ev => {
+      if (ev.button !== 0 || ev.target.closest?.('.wblp-graph-node')) return;
+      dragState = { id: ev.pointerId, startX: ev.clientX, startY: ev.clientY, baseX: panX, baseY: panY, moved: false };
+      try { svg.setPointerCapture(ev.pointerId); } catch {}
+    });
+    svg.addEventListener('pointermove', ev => {
+      if (!dragState || ev.pointerId !== dragState.id) return;
+      const dx = ev.clientX - dragState.startX;
+      const dy = ev.clientY - dragState.startY;
+      if (Math.hypot(dx, dy) > 4) dragState.moved = true;
+      if (!dragState.moved) return;
+      const rect = svg.getBoundingClientRect();
+      const scaleX = rect.width ? (layout.width / rect.width) : 1;
+      const scaleY = rect.height ? (layout.height / rect.height) : 1;
+      panX = dragState.baseX + dx * scaleX;
+      panY = dragState.baseY + dy * scaleY;
+      applyTransform();
+    });
+    const endDrag = ev => {
+      if (!dragState || ev.pointerId !== dragState.id) return;
+      const wasMoved = dragState.moved;
+      dragState = null;
+      try { svg.releasePointerCapture(ev.pointerId); } catch {}
+      if (!wasMoved) selectGraphNode('');
+    };
+    svg.addEventListener('pointerup', endDrag);
+    svg.addEventListener('pointercancel', endDrag);
+    svg.addEventListener('wheel', ev => {
+      if (!ev.ctrlKey && !ev.metaKey) return;
+      ev.preventDefault();
+      setZoom(zoom + (ev.deltaY < 0 ? 0.16 : -0.16));
+    }, { passive: false });
+
+    const legend = block('wblp-graph-legend',
+      labelText('wblp-legend-item is-solid', '双向互提'),
+      labelText('wblp-legend-item is-dash', '单向提及'),
+      labelText('wblp-legend-tip', '点节点聚焦 · 双击读全文'),
+    );
+    const controls = block('wblp-graph-ctrls',
+      action('wblp-graph-ctrl', '', () => setZoom(zoom + 0.22), 'zoomIn'),
+      action('wblp-graph-ctrl', '', () => setZoom(zoom - 0.22), 'zoomOut'),
+      action('wblp-graph-ctrl', '', () => { resetView(); selectGraphNode(''); }, 'reset'),
+    );
+    controls.children[0].setAttribute('aria-label', '放大星图');
+    controls.children[1].setAttribute('aria-label', '缩小星图');
+    controls.children[2].setAttribute('aria-label', '重置星图视角');
+
+    stage.append(legend, controls, svg);
+
+    // 3) 底部节点详情检查卡（未选中时展示枢纽快选，选中时展示直连关系与直达档案按钮）
+    const inspector = block('wblp-graph-inspector');
+
+    function selectGraphNode(nodeId) {
+      m.graphSelectedId = nodeId && nodeById.has(nodeId) ? nodeId : '';
+      const activeNode = m.graphSelectedId ? nodeById.get(m.graphSelectedId) : null;
+      const connectedIds = new Set();
+      if (activeNode) {
+        connectedIds.add(activeNode.id);
+        for (const e of layout.edges) {
+          if (e.source === activeNode.id) connectedIds.add(e.target);
+          else if (e.target === activeNode.id) connectedIds.add(e.source);
+        }
+      }
+
+      svg.classList.toggle('has-focus', Boolean(activeNode));
+      for (const [id, g] of nodeDomMap) {
+        g.classList.toggle('is-selected', activeNode?.id === id);
+        g.classList.toggle('is-linked', Boolean(activeNode && connectedIds.has(id) && activeNode.id !== id));
+        g.classList.toggle('is-dim', Boolean(activeNode && !connectedIds.has(id)));
+      }
+      for (const { edge, pathEl, labelEl } of edgeDomList) {
+        const hit = Boolean(activeNode && (edge.source === activeNode.id || edge.target === activeNode.id));
+        pathEl.classList.toggle('is-focus', hit);
+        pathEl.classList.toggle('is-dim', Boolean(activeNode && !hit));
+        if (labelEl) labelEl.classList.toggle('is-visible', hit);
+      }
+
+      renderInspector(activeNode);
+    }
+
+    function renderInspector(node) {
+      inspector.replaceChildren();
+      if (!node) {
+        const title = block('wblp-insp-head',
+          ui('strong', 'wblp-insp-title', '点选星图中的任意节点查看关联脉络'),
+          labelText('wblp-dir-tag', layout.edges.length ? '零 AI 自动识别' : '暂无正文互提'));
+        inspector.append(title);
+        if (graph.topHubs.length) {
+          const hubRow = block('wblp-insp-chips', labelText('wblp-insp-sublabel', '核心枢纽：'));
+          for (const hub of graph.topHubs) {
+            if (!nodeById.has(hub.id)) continue;
+            const btn = action('wblp-chip wblp-insp-chip', hub.title, () => selectGraphNode(hub.id));
+            btn.dataset.graphCat = hub.categoryKey;
+            btn.append(labelText('wblp-number', String(hub.degree)));
+            hubRow.append(btn);
+          }
+          inspector.append(hubRow);
+        } else {
+          inspector.append(block('wblp-insp-brief', '当前条目之间尚未检测到彼此正文互提（或处于同词歧义过滤）；仍可点击上方节点直接阅读任意档案。'));
+        }
+        return;
+      }
+
+      const openBtn = action('wblp-toggle-btn is-primary', '阅读完整档案', () => {
+        rememberView();
+        showEntryById(node.id, m.opener, false);
+      }, 'book');
+      const catBadge = labelText('wblp-dir-tag wblp-cat-badge', GRAPH_CAT_META[node.categoryKey]?.label || '设定');
+      catBadge.dataset.graphCat = node.categoryKey;
+      const head = block('wblp-insp-head',
+        block('wblp-dir-title-row',
+          labelText('wblp-lamp ' + (node.strategyType === 'constant' ? 'is-constant' : 'is-selective'), ''),
+          ui('strong', 'wblp-insp-title', node.title),
+          catBadge,
+        ),
+        openBtn,
+      );
+      const statsRow = block('wblp-insp-stats',
+        `关联 ${node.degree} 项（双向互提 ${node.mutualCount} · 提及他人 ${node.outDegree} · 被提及 ${node.inDegree}）· 来源：${formatBookDisplayName(node.bookName)}`,
+      );
+      const briefEl = block('wblp-insp-brief', node.brief);
+      inspector.append(head, statsRow, briefEl);
+
+      if (node.neighbors.length) {
+        const nbWrap = block('wblp-insp-chips', labelText('wblp-insp-sublabel', '直连关系：'));
+        for (const nb of node.neighbors.slice(0, 12)) {
+          const sym = nb.relation === 'mutual' ? '⇄' : (nb.relation === 'mentions' ? '→' : '←');
+          const kwText = nb.keywords.length ? `（${nb.keywords.slice(0, 2).join('/')}）` : '';
+          const chip = action('wblp-chip wblp-insp-chip', `${sym} ${nb.title}${kwText}`, () => {
+            if (nodeById.has(nb.id)) selectGraphNode(nb.id);
+            else {
+              rememberView();
+              showEntryById(nb.id, m.opener, false);
+            }
+          });
+          chip.dataset.graphCat = nb.categoryKey;
+          nbWrap.append(chip);
+        }
+        inspector.append(nbWrap);
+      } else {
+        inspector.append(block('wblp-insp-sublabel', '该条目与其他设定之间暂无正文互提，点击右侧「阅读完整档案」可直接翻阅。'));
+      }
+    }
+
+    stageHost.append(metaBar, stage, inspector);
+
+    // 4) 强关联速览列表（手机窄屏与大世界书的文字互补视图）
+    if (graph.strongPairs.length) {
+      const pairsList = block('wblp-pairs-list');
+      for (const pair of graph.strongPairs) {
+        const sym = pair.mutual ? '⇄ 双向互提' : '→ 正文提及';
+        const leftBtn = action('wblp-text-btn wblp-pair-node', pair.sourceTitle, () => {
+          if (nodeById.has(pair.source)) {
+            selectGraphNode(pair.source);
+            stage.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+          } else {
+            rememberView();
+            showEntryById(pair.source, m.opener, false);
+          }
+        });
+        const rightBtn = action('wblp-text-btn wblp-pair-node', pair.targetTitle, () => {
+          if (nodeById.has(pair.target)) {
+            selectGraphNode(pair.target);
+            stage.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+          } else {
+            rememberView();
+            showEntryById(pair.target, m.opener, false);
+          }
+        });
+        const kwSpan = labelText('wblp-pair-kw', pair.keywords.length ? `关联词：${pair.keywords.join(' / ')}` : '');
+        pairsList.append(block('wblp-pair-row',
+          block('wblp-pair-main', leftBtn, labelText('wblp-dir-tag' + (pair.mutual ? ' is-mutual' : ''), sym), rightBtn),
+          kwSpan,
+        ));
+      }
+      stageHost.append(block('wblp-audit-section',
+        ui('h3', 'wblp-pref-title', glyph('network'), '高频设定关联速览'),
+        pairsList,
+      ));
+    }
+
+    selectGraphNode(m.graphSelectedId || '');
+  }
+
+  renderGraphStage();
+}
+
+function renderAuditSubView(host, identity) {
+  const m = state.modal;
+  const audit = auditWorldbookHealth(state.db.entries, { cardName: identity.charName });
+  const t = audit.totals;
+
+  if (!t.totalEntries) {
+    host.append(block('wblp-empty', '当前会话暂无加载任何世界书条目，请在「设置与形象」检查世界书来源范围。'));
+    return;
+  }
+
+  // 1) 体检状态总横幅
+  const badgeText = audit.level === 'good' ? '体检良好' : (audit.level === 'notice' ? '可小幅优化' : '建议重点排查');
+  const banner = block(`wblp-audit-banner is-${audit.level}`,
+    block('wblp-audit-banner-top',
+      labelText(`wblp-audit-badge is-${audit.level}`, badgeText),
+      ui('strong', 'wblp-audit-headline', audit.headline),
+    ),
+    block('wblp-audit-footnote', '全程只读扫描，绝不改动世界书本体。Token 数为本地中英混排经验估算（不同大模型分词略有差异），同时给出精确字数对照。'),
+  );
+
+  // 2) 四格核心指标卡
+  const kpiGrid = block('wblp-audit-kpis',
+    block('wblp-kpi-card is-accent',
+      labelText('wblp-kpi-label', '常驻蓝灯底噪（每轮必发）'),
+      ui('strong', 'wblp-kpi-val', `≈ ${formatNum(t.constantTokens)}`),
+      labelText('wblp-kpi-sub', `${t.constantCount} 条蓝灯 · ${formatNum(t.constantChars)} 字`),
+    ),
+    block('wblp-kpi-card',
+      labelText('wblp-kpi-label', '绿灯触发总池（按需加载）'),
+      ui('strong', 'wblp-kpi-val', `≈ ${formatNum(t.selectiveTokens)}`),
+      labelText('wblp-kpi-sub', `${t.selectiveCount} 条绿灯 · ${formatNum(t.selectiveChars)} 字`),
+    ),
+    block('wblp-kpi-card',
+      labelText('wblp-kpi-label', '启用条目总计'),
+      ui('strong', 'wblp-kpi-val', `≈ ${formatNum(t.activeTokens)}`),
+      labelText('wblp-kpi-sub', `启用 ${t.enabledCount} 条 · 停用 ${t.disabledCount} 条`),
+    ),
+    block('wblp-kpi-card',
+      labelText('wblp-kpi-label', '体检提醒项'),
+      ui('strong', 'wblp-kpi-val', `${audit.issueCount} 项`),
+      labelText('wblp-kpi-sub', `空词 ${audit.issues.emptySelectiveKeys.length} · 撞车 ${audit.issues.keyCollisions.length} · 超重 ${audit.issues.heavyConstants.length}`),
+    ),
+  );
+
+  // 3) 上下文结构占比条（蓝灯常驻 vs 绿灯按需 vs 已停用）
+  const grandTokens = Math.max(1, t.constantTokens + t.selectiveTokens + t.disabledTokens);
+  const pctConst = Math.round((t.constantTokens / grandTokens) * 1000) / 10;
+  const pctSel = Math.round((t.selectiveTokens / grandTokens) * 1000) / 10;
+  const pctDis = Math.max(0, Math.round((100 - pctConst - pctSel) * 10) / 10);
+  const segConst = block('wblp-stack-seg is-constant');
+  segConst.style.width = pctConst + '%';
+  const segSel = block('wblp-stack-seg is-selective');
+  segSel.style.width = pctSel + '%';
+  const segDis = block('wblp-stack-seg is-disabled');
+  segDis.style.width = pctDis + '%';
+
+  const propCard = block('wblp-audit-prop-card',
+    block('wblp-audit-prop-head',
+      labelText('', 'Token 结构分布'),
+      labelText('wblp-audit-prop-legend', `蓝灯 ${pctConst}% · 绿灯 ${pctSel}%${t.disabledTokens ? ` · 停用 ${pctDis}%` : ''}`),
+    ),
+    block('wblp-stack-bar', segConst, segSel, segDis),
+  );
+  if (audit.bookBreakdown.length > 1) {
+    const bookChips = block('wblp-audit-books');
+    for (const bk of audit.bookBreakdown) {
+      bookChips.append(labelText('wblp-dir-tag',
+        `${formatBookDisplayName(bk.bookName)}：${bk.entryCount} 条 · ≈${formatNum(bk.activeTokens)} Tok（蓝灯 ${formatNum(bk.constantTokens)}）`));
+    }
+    propCard.append(bookChips);
+  }
+
+  // 4) 四类异常体检卡片
+  const issuesWrap = block('wblp-audit-section', ui('h3', 'wblp-pref-title', glyph('warn'), '异常体检与优化建议'));
+  const { emptySelectiveKeys, keyCollisions, heavyConstants, emptyContents } = audit.issues;
+
+  if (!audit.issueCount) {
+    issuesWrap.append(block('wblp-audit-ok', glyph('check'), '全部 4 项体检均通过：未发现绿灯空触发词、触发词撞车、超重常驻蓝灯或空正文占位。'));
+  } else {
+    const issueCards = block('wblp-audit-issue-list');
+    const makeEntryChip = row => action('wblp-chip wblp-audit-entry-btn', row.title, () => {
+      rememberView();
+      showEntryById(row.id, m.opener, false);
+    });
+
+    if (emptySelectiveKeys.length) {
+      const chips = block('wblp-dir-filters');
+      for (const r of emptySelectiveKeys) chips.append(makeEntryChip(r));
+      issueCards.append(block('wblp-issue-card is-warn',
+        block('wblp-issue-title', ui('strong', '', `绿灯空触发词（${emptySelectiveKeys.length} 条）`), labelText('wblp-dir-tag', '可能永远无法触发')),
+        block('wblp-issue-desc', '以下条目开启了绿灯触发但未填任何关键词（且未检测到 EJS 路由引用），原生酒馆匹配机制下不会注入上下文。'),
+        chips,
+      ));
+    }
+
+    if (keyCollisions.length) {
+      const colList = block('wblp-collision-list');
+      for (const col of keyCollisions.slice(0, 14)) {
+        const rowBtns = block('wblp-dir-filters');
+        for (const e of col.entries) {
+          const btn = makeEntryChip(e);
+          btn.prepend(labelText('wblp-lamp ' + (e.isConstant ? 'is-constant' : 'is-selective'), ''));
+          rowBtns.append(btn);
+        }
+        colList.append(block('wblp-collision-item',
+          block('wblp-collision-head',
+            ui('strong', '', `关键词「${col.keyword}」`),
+            labelText('wblp-dir-tag', `命中 ${col.count} 条 · 合并 ≈${formatNum(col.combinedTokens)} Token`),
+          ),
+          rowBtns,
+        ));
+      }
+      issueCards.append(block('wblp-issue-card is-notice',
+        block('wblp-issue-title', ui('strong', '', `触发词撞车（${keyCollisions.length} 组）`), labelText('wblp-dir-tag', '可能同时注入或重名')),
+        block('wblp-issue-desc', '多条不同设定共用了完全相同的触发词（已自动排除同一好感度分层角色组），正文提到该词时会同时触发多条。'),
+        colList,
+      ));
+    }
+
+    if (heavyConstants.length) {
+      const chips = block('wblp-dir-filters');
+      for (const r of heavyConstants) {
+        const btn = makeEntryChip(r);
+        btn.append(labelText('wblp-number', `≈${formatNum(r.estTokens)}`));
+        chips.append(btn);
+      }
+      issueCards.append(block('wblp-issue-card is-notice',
+        block('wblp-issue-title', ui('strong', '', `高占用常驻蓝灯（${heavyConstants.length} 条 ≥ ${audit.heavyThreshold} Token）`), labelText('wblp-dir-tag', '每轮必发')),
+        block('wblp-issue-desc', '常驻蓝灯每轮聊天都会全量发给 AI；若其中有非核心场景或配角档案，改绿灯按需触发可立刻节省上下文开销。'),
+        chips,
+      ));
+    }
+
+    if (emptyContents.length) {
+      const chips = block('wblp-dir-filters');
+      for (const r of emptyContents) chips.append(makeEntryChip(r));
+      issueCards.append(block('wblp-issue-card is-info',
+        block('wblp-issue-title', ui('strong', '', `空正文或极短占位（${emptyContents.length} 条 < 10 字）`), labelText('wblp-dir-tag', '可清理')),
+        block('wblp-issue-desc', '这些条目处于启用状态但正文几乎为空，可能是建书时留下的占位项。'),
+        chips,
+      ));
+    }
+
+    issuesWrap.append(issueCards);
+  }
+
+  // 5) Token 占用排行榜（支持筛选与分页，零卡顿）
+  const rankSection = block('wblp-audit-section', ui('h3', 'wblp-pref-title', glyph('pulse'), '条目 Token 占用排行'));
+  const rankFilters = block('wblp-dir-filters');
+  const filterDefs = [
+    ['enabled', '全部启用', t.enabledCount],
+    ['constant', '仅常驻蓝灯', t.constantCount],
+    ['selective', '仅绿灯触发', t.selectiveCount],
+    ['all', '含停用条目', t.totalEntries],
+  ];
+  const rankList = block('wblp-rank-list');
+
+  function renderRankList() {
+    rankList.replaceChildren();
+    const q = (m.auditQuery || '').trim().toLowerCase();
+    const rows = audit.tokenRanking.filter(r => {
+      if (m.auditFilter === 'enabled' && !r.enabled) return false;
+      if (m.auditFilter === 'constant' && (!r.enabled || !r.isConstant)) return false;
+      if (m.auditFilter === 'selective' && (!r.enabled || r.isConstant)) return false;
+      if (!q) return true;
+      return r.title.toLowerCase().includes(q) || r.bookName.toLowerCase().includes(q) || r.fullName.toLowerCase().includes(q);
+    });
+    if (!rows.length) {
+      rankList.append(block('wblp-empty', '没有匹配的条目。'));
+      return;
+    }
+
+    const maxTokens = Math.max(1, rows[0].estTokens);
+    let offset = 0;
+    const renderMore = () => {
+      const frag = document.createDocumentFragment();
+      const limit = Math.min(offset ? offset + 40 : (m.auditLimit || 40), rows.length);
+      m.auditLimit = Math.max(40, limit);
+      while (offset < limit) {
+        const r = rows[offset++];
+        const rankNo = offset;
+        const barPct = Math.max(2, Math.round((r.estTokens / maxTokens) * 100));
+        const lampCls = !r.enabled ? 'is-disabled' : (r.isConstant ? 'is-constant' : 'is-selective');
+
+        const itemBtn = action('wblp-rank-row', '', () => {
+          rememberView();
+          showEntryById(r.id, m.opener, false);
+        });
+        const topLine = block('wblp-rank-top',
+          block('wblp-rank-left',
+            labelText('wblp-rank-no', `#${rankNo}`),
+            labelText(`wblp-lamp ${lampCls}`, ''),
+            labelText('wblp-rank-name', r.title),
+            ...(r.isSystem ? [labelText('wblp-dir-tag', '系统')] : []),
+            ...(r.isEjsRouted ? [labelText('wblp-dir-tag', 'EJS路由')] : []),
+          ),
+          block('wblp-rank-nums',
+            ui('strong', 'wblp-rank-tok', `≈ ${formatNum(r.estTokens)} Token`),
+            labelText('wblp-rank-chars', `${formatNum(r.charCount)} 字${r.enabled && r.shareOfActive ? ` · ${r.shareOfActive}%` : ''}`),
+          ),
+        );
+        const fill = block(`wblp-rank-bar-fill ${lampCls}`);
+        fill.style.width = barPct + '%';
+        const subLine = block('wblp-rank-sub',
+          labelText('wblp-source', formatBookDisplayName(r.bookName)),
+          block('wblp-rank-bar', fill),
+        );
+        itemBtn.append(topLine, subLine);
+        frag.append(itemBtn);
+      }
+      if (offset < rows.length) {
+        const moreBtn = action('wblp-toggle-btn wblp-more', `继续显示（剩余 ${rows.length - offset} 条）`, () => {
+          moreBtn.remove();
+          renderMore();
+        });
+        frag.append(moreBtn);
+      }
+      rankList.append(frag);
+    };
+    renderMore();
+  }
+
+  const pickFilter = key => {
+    m.auditFilter = key;
+    m.auditLimit = 40;
+    for (const chip of rankFilters.children) chip.setAttribute('aria-pressed', String(chip.dataset.filter === key));
+    renderRankList();
+  };
+  for (const [k, lbl, cnt] of filterDefs) rankFilters.append(makeChip(k, lbl, cnt, m.auditFilter || 'enabled', pickFilter));
+  const rankSearch = makeSearch(m.auditQuery || '', '筛选条目名或世界书名', val => {
+    m.auditQuery = val;
+    m.auditLimit = 40;
+    renderRankList();
+  });
+
+  rankSection.append(block('wblp-dir-toolbar', rankSearch, rankFilters), rankList);
+  renderRankList();
+
+  host.append(banner, kpiGrid, propCard, issuesWrap, rankSection);
+  return audit;
+}
+
+function renderInsightView() {
+  const m = state.modal;
+  if (!m.bodyEl) return;
+  updateHeader();
+  const settings = getSettings();
+  if (settings.pluginEnabled === false) {
+    renderSleepingPlaceholder(m.bodyEl);
+    syncModalViewport();
+    return;
+  }
+
+  const identity = resolveCurrentCardIdentity();
+  const segGroup = block('wblp-seg-group');
+  for (const [modeKey, modeLabel] of [['graph', '设定关系网'], ['audit', '体检与 Token']]) {
+    const btn = action('wblp-seg-btn', modeLabel, () => {
+      if (m.insightMode === modeKey) return;
+      m.insightMode = modeKey;
+      renderInsightView();
+    });
+    btn.setAttribute('aria-pressed', String(m.insightMode === modeKey));
+    segGroup.append(btn);
+  }
+
+  const topRow = block('wblp-wv-toprow wblp-insight-toprow', segGroup);
+  const contentHost = block('wblp-insight-host');
+  let latestAudit = null;
+
+  if (m.insightMode === 'audit') {
+    const copyBtn = action('wblp-toggle-btn', '复制体检报告', async () => {
+      const md = formatAuditMarkdown(latestAudit || auditWorldbookHealth(state.db.entries, { cardName: identity.charName }));
+      const ok = await copyTextToClipboard(md);
+      copyBtn.textContent = ok ? '已复制 ✓' : '复制失败';
+      if (copyBtn.isConnected && state.running) later(() => { copyBtn.replaceChildren(glyph('copy'), '复制体检报告'); }, 1600);
+    }, 'copy');
+    topRow.append(copyBtn);
+    latestAudit = renderAuditSubView(contentHost, identity);
+  } else {
+    topRow.append(labelText('wblp-dir-tag', '纯本地零 AI 分析'));
+    renderGraphSubView(contentHost, identity, settings);
+  }
+
+  m.bodyEl.replaceChildren(topRow, contentHost);
+  m.bodyEl.scrollTop = 0;
+  syncModalViewport();
+}
+
+function openInsightModal(opener = null, preferredMode = null) {
+  if (preferredMode === 'graph' || preferredMode === 'audit') state.modal.insightMode = preferredMode;
+  openPage('insight', opener);
+}
+
 /* ==================== 扩展版本检测与面板内一键更新（对接酒馆原生接口） ==================== */
 
 function getAuthHeaders() {
@@ -2630,6 +3386,7 @@ async function setPluginEnabled(nextEnabled) {
     if (state.modal.isOpen) {
       if (state.modal.viewMode === 'directory') renderDirectoryView();
       else if (state.modal.viewMode === 'worldview') renderWorldviewView();
+      else if (state.modal.viewMode === 'insight') renderInsightView();
       else if (['entry', 'chooser'].includes(state.modal.viewMode)) openPage('settings', state.modal.opener);
     }
     updateSettingsPanelUI();
@@ -3151,7 +3908,12 @@ function ensureSTEventsBound() {
     state.streamingUntil = 0;
     clearPostRenderTimers();
     closeModal();
-    Object.assign(state.modal, { dirQuery: '', dirFilter: 'all', dirLimit: 80, wvCategory: 'all', wvQuery: '' });
+    Object.assign(state.modal, {
+      dirQuery: '', dirFilter: 'all', dirLimit: 80,
+      wvCategory: 'all', wvQuery: '',
+      graphCategory: 'all', graphOnlyConnected: false, graphQuery: '', graphSelectedId: '',
+      auditFilter: 'enabled', auditQuery: '', auditLimit: 40,
+    });
     observeChatContainer();
     void reloadWorldbooks(false);
   });
@@ -3296,6 +4058,9 @@ const publicApi = {
   openDirectory: () => openDirectoryModal(null),
   openSettings: () => openPage('settings'),
   openWorldview: mode => openWorldviewModal(null, mode),
+  openInsight: mode => openInsightModal(null, mode),
+  openGraph: () => openInsightModal(null, 'graph'),
+  openAudit: () => openInsightModal(null, 'audit'),
   openEntry: entryId => showEntryById(entryId, null, false),
   checkUpdate: () => checkExtensionUpdate(true),
   getStats: () => ({ ...state.db.stats, books: state.loadedBooks.slice() }),

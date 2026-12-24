@@ -102,7 +102,11 @@ function installMockHost(localVersion) {
         },
         '205': {
           uid: 205, comment: '[人物] 夜航执事合集', key: ['维德', '玛门'], constant: false,
-          content: '- 维德「夜枭」：情报执事\n\n外貌: 银灰短发，肩头总停着一只报信渡鸦。\n\n性格: 沉稳寡言，掌管雾港暗线密信。\n\n- 玛门「金秤」：账房总管\n\n外貌: 金色短发，随身携带一枚旧算盘与怀表。\n\n性格: 笑面迎人，精通远洋航路贸易。',
+          content: '- 维德「夜枭」：情报执事\n\n外貌: 银灰短发，肩头总停着一只报信渡鸦。\n\n性格: 沉稳寡言，掌管灯塔公会暗线密信，常与廷根市情报网往来。\n\n- 玛门「金秤」：账房总管\n\n外貌: 金色短发，随身携带一枚旧算盘与怀表。\n\n性格: 笑面迎人，精通雾潮航路贸易。',
+        },
+        '206': {
+          uid: 206, comment: '[地点] 沉钟灯塔', key: [], constant: false,
+          content: '位于星港外海的废弃古灯塔，只在雾潮退去时短暂露出塔尖，相传灯塔公会最早便建于此处。',
         },
       },
     },
@@ -202,6 +206,8 @@ function bindPreview() {
   const status = byId('bench-output');
   byId('btn-sim-dir').addEventListener('click', () => api.openDirectory());
   byId('btn-sim-wv').addEventListener('click', () => api.openWorldview('brief'));
+  byId('btn-sim-graph').addEventListener('click', () => api.openGraph());
+  byId('btn-sim-audit').addEventListener('click', () => api.openAudit());
   byId('btn-sim-upd').addEventListener('click', async () => {
     window.__SANDBOX_HAS_UPDATE__ = true;
     await api.checkUpdate();
@@ -418,6 +424,8 @@ ${read('style.css')}
     <div class="sb-actions">
       <button type="button" id="btn-sim-dir">打开档案目录</button>
       <button type="button" id="btn-sim-wv">世界观总结</button>
+      <button type="button" id="btn-sim-graph">设定关系网</button>
+      <button type="button" id="btn-sim-audit">体检与 Token</button>
     </div>
   </div>
   <div class="sb-layout">

@@ -27,6 +27,11 @@ import {
   compareSemver,
   buildWorldviewSummary,
   formatWorldviewMarkdown,
+  estimateTokenCount,
+  buildLoreRelationGraph,
+  computeGraphLayout,
+  auditWorldbookHealth,
+  formatAuditMarkdown,
 } from '../engine.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -53,8 +58,9 @@ console.log('=== 1. 扩展清单、挂件素材、离线预览与旧设置迁移
   const scripts = [...preview.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
   assert.ok(scripts.length > 0);
   for (const [, code] of scripts) new Script(code, { filename: 'preview.html' });
-  assert.equal(MASCOT_COUNT, 12);
-  assert.equal(MASCOT_NAMES.length, 12);
+  assert.equal(MASCOT_COUNT, 9);
+  assert.equal(MASCOT_NAMES.length, 9);
+  assert.ok(MASCOT_NAMES.includes('叶瞬光') && MASCOT_NAMES.includes('星见雅') && MASCOT_NAMES.includes('仪玄'));
   const files = new Set();
   for (let n = 1; n <= MASCOT_COUNT; n++) {
     const asset = fs.readFileSync(path.join(rootDir, 'assets', 'mascots', 'mascot-' + n + '.webp'));
@@ -65,7 +71,7 @@ console.log('=== 1. 扩展清单、挂件素材、离线预览与旧设置迁移
     assert.ok(preview.includes('data:image/webp;base64,' + encoded), '预览页缺少形象 ' + n + '，请先运行 node tests/build-preview.mjs');
     files.add(encoded);
   }
-  assert.equal(files.size, MASCOT_COUNT, '应提供十二张不同形象');
+  assert.equal(files.size, MASCOT_COUNT, '应提供九张不同形象');
 
   const oldProfile = {
     entryOverrides: { '主书::4': 'off', '聊天书::0': 'on' },
@@ -83,9 +89,9 @@ console.log('=== 1. 扩展清单、挂件素材、离线预览与旧设置迁移
     assert.equal(migrated[key], value);
     assert.equal(mergeSettings({ [key]: null })[key], value);
   }
-  const saved = { pluginEnabled: false, mascotId: 12, mascotRandom: true, orbEnabled: false, orbSize: 'small', orbX: 0, orbY: 0, orbTucked: true };
+  const saved = { pluginEnabled: false, mascotId: 9, mascotRandom: true, orbEnabled: false, orbSize: 'small', orbX: 0, orbY: 0, orbTucked: true };
   for (const [key, value] of Object.entries(saved)) assert.equal(mergeSettings(saved)[key], value);
-  for (const mascotId of [0, 13, 1.5, '12', NaN]) assert.equal(mergeSettings({ mascotId }).mascotId, 1);
+  for (const mascotId of [0, 10, 1.5, '9', NaN]) assert.equal(mergeSettings({ mascotId }).mascotId, 1);
   const clamped = mergeSettings({ orbSize: 'invalid', orbX: -8, orbY: 2, orbTucked: 'false' });
   assert.equal(clamped.orbSize, 'medium');
   assert.equal(clamped.orbX, 0);
@@ -93,7 +99,7 @@ console.log('=== 1. 扩展清单、挂件素材、离线预览与旧设置迁移
   assert.equal(clamped.orbTucked, false);
   assert.equal(mergeSettings({ orbY: Infinity }).orbY, 0.7);
   assert.notEqual(mergeSettings(DEFAULT_SETTINGS).cardProfiles, DEFAULT_SETTINGS.cardProfiles);
-  console.log('PASS: 清单、离线脚本语法、十二款 WebP、配置兼容与边界校验通过。');
+  console.log('PASS: 清单、离线脚本语法、九款 WebP、配置兼容与边界校验通过。');
 }
 
 // 原版单卡脚本未随仓库分发。持有原件时可通过环境变量另外核对两个文件。
@@ -989,4 +995,165 @@ console.log('\n=== 11. v1.2.6 蓝灯空触发词大合集、YAML 多角色/街�
   assert.ok(distSlice.sliceText.includes('天王洲第一摄影棚') && !distSlice.sliceText.includes('南青山顶层复式公寓'), '点击派生核心地名“天王洲”应精准切出对应街区');
 
   console.log('PASS: v1.2.6 蓝灯合集提词、YAML 排版切片、日语译名空格衍生与主描述兜底全部通过。');
+}
+
+console.log('\n=== 12. v1.3.0 零 AI 设定关系图谱（星图排布 / 防剧透）与只读世界书体检 / Token 排行校验 ===');
+{
+  // 1) Token 估算边界校验
+  assert.equal(estimateTokenCount(''), 0);
+  assert.equal(estimateTokenCount('   \n\t  '), 0);
+  const zhTok = estimateTokenCount('黑发褐瞳，常穿黑色正装与半高丝绸礼帽，气质温和而克制。');
+  assert.ok(zhTok >= 15 && zhTok <= 30, `中文短句估算 Token 应在合理区间，实得 ${zhTok}`);
+  const enTok = estimateTokenCount('The quick brown fox jumps over the lazy dog near the lighthouse.');
+  assert.ok(enTok >= 12 && enTok <= 25, `英文句估算 Token 应在合理区间，实得 ${enTok}`);
+
+  // 2) 关系图谱与防剧透校验
+  const mockGraphEntries = [
+    normalizeRawEntry({
+      uid: 1, comment: '[人物] 克莱恩', keys: ['愚者'], constant: true, enabled: true,
+      content: '来自廷根市的非凡者，与白银城长期保持隐秘联系。',
+    }, '主书', 0),
+    normalizeRawEntry({
+      uid: 2, comment: '[地点] 廷根市', keys: ['廷根'], constant: false, enabled: true,
+      content: '鲁恩王国城市，克莱恩曾在此度过一段平静时光。',
+    }, '主书', 1),
+    normalizeRawEntry({
+      uid: 3, comment: '[地点] 白银城', keys: ['神弃之地'], constant: false, enabled: true,
+      content: '永夜中的孤城，灯塔公会曾记录过关于此地的传闻。',
+    }, '主书', 2),
+    normalizeRawEntry({
+      uid: 4, comment: '[势力] 灯塔公会', keys: ['守灯人'], constant: true, enabled: true,
+      content: '由十二座岛屿守灯人组成的航路组织，暗中援助白银城。',
+    }, '附加书', 3),
+    normalizeRawEntry({
+      uid: 5, comment: '[物品] 折角便笺', keys: ['便笺'], constant: false, enabled: true,
+      content: '纸页背面只有两行提醒。',
+    }, '附加书', 4),
+    normalizeRawEntry({
+      uid: 6, comment: '[InitVar] 变量初始化', keys: ['状态'], constant: true, enabled: true,
+      content: '{"状态":"正常","克莱恩好感":10}',
+    }, '主书', 5),
+    normalizeRawEntry({
+      uid: 7, comment: '角色档｜伊芙｜01表层', keys: ['伊芙'], constant: false, enabled: true,
+      content: '廷根市来的安静学者。',
+    }, '主书', 6),
+    normalizeRawEntry({
+      uid: 8, comment: '角色档｜伊芙｜02深层', keys: ['伊芙'], constant: false, enabled: true,
+      content: '其实暗中隶属于灯塔公会核心议事团。',
+    }, '主书', 7),
+    // 用于体检撞车、空触发词、超重蓝灯、空正文校验
+    normalizeRawEntry({
+      uid: 9, comment: '[人物] 罗兰（王子）', keys: ['罗兰'], constant: false, enabled: true,
+      content: '边陲小镇的蒸汽工业领主，与廷根市通商。',
+    }, '主书', 8),
+    normalizeRawEntry({
+      uid: 10, comment: '[人物] 罗兰（收尾人）', keys: ['罗兰'], constant: false, enabled: true,
+      content: '穿黑西装的收尾人。',
+    }, '聊天书', 9),
+    normalizeRawEntry({
+      uid: 11, comment: '[地点] 沉钟灯塔', keys: [], constant: false, enabled: true,
+      content: '外海废弃灯塔，只在退潮时现身。',
+    }, '附加书', 10),
+    normalizeRawEntry({
+      uid: 12, comment: '[世界观] 漫长编年史', keys: ['编年史'], constant: true, enabled: true,
+      content: '这是一段非常详尽的古老历史与世界法则记录。'.repeat(70),
+    }, '主书', 11),
+    normalizeRawEntry({
+      uid: 13, comment: '[备注] 待补完占位', keys: ['占位'], constant: false, enabled: true,
+      content: 'TODO',
+    }, '主书', 12),
+  ];
+
+  const gDb = buildLoreDatabase(mockGraphEntries, {}, 'char::insight_mock');
+  // 模拟好感度未达 2 阶门槛（防剧透开启）：伊芙只解锁 01表层，不应泄露出与灯塔公会的 02深层连边
+  const lockedGraph = buildLoreRelationGraph(gDb, {
+    charName: '星港测试',
+    statData: { 伊芙: { 好感度: 10 } },
+    lockAffectionSpoilers: true,
+  });
+  assert.ok(!lockedGraph.nodes.some(n => n.title.includes('InitVar')), '关系图谱应自动排除系统初始化条目');
+  const kleinTingenEdge = lockedGraph.edges.find(e =>
+    (e.source === '主书::1' && e.target === '主书::2') || (e.source === '主书::2' && e.target === '主书::1'),
+  );
+  assert.ok(kleinTingenEdge && kleinTingenEdge.mutual === true, '克莱恩与廷根市互相提及应识别为双向互提边');
+  const eveNodeLocked = lockedGraph.nodes.find(n => n.title === '伊芙');
+  assert.ok(eveNodeLocked, '多层级角色应合并为单个图谱节点');
+  const eveLighthouseLocked = lockedGraph.edges.find(e =>
+    (e.source === eveNodeLocked.id && e.target === '附加书::4') || (e.target === eveNodeLocked.id && e.source === '附加书::4'),
+  );
+  assert.equal(eveLighthouseLocked, undefined, '开启防剧透时未解锁深层里的关联绝不应泄露成图谱边');
+
+  // 关闭防剧透后，伊芙深层里提及的灯塔公会连边应正确浮现
+  const unlockedGraph = buildLoreRelationGraph(gDb, {
+    charName: '星港测试',
+    lockAffectionSpoilers: false,
+  });
+  const eveNodeUnlocked = unlockedGraph.nodes.find(n => n.title === '伊芙');
+  const eveLighthouseUnlocked = unlockedGraph.edges.find(e =>
+    (e.source === eveNodeUnlocked.id && e.target === '附加书::4') || (e.target === eveNodeUnlocked.id && e.source === '附加书::4'),
+  );
+  assert.ok(eveLighthouseUnlocked, '关闭防剧透或解锁深层后应出现伊芙与灯塔公会的关联边');
+
+  // 搜索 1 跳星群扩展 + 仅看有关联筛选
+  const searchGraph = buildLoreRelationGraph(gDb, { query: '灯塔公会' });
+  assert.ok(searchGraph.nodes.some(n => n.title === '白银城'), '搜索节点应自动带上直连 1 跳邻居形成局部星群');
+  const connOnly = buildLoreRelationGraph(gDb, { onlyConnected: true });
+  assert.ok(connOnly.nodes.every(n => n.degree > 0), '开启仅看有关联后不应保留孤立节点');
+
+  // 3) 确定性星图排布校验
+  const layoutA = computeGraphLayout(lockedGraph.nodes, lockedGraph.edges, 680, 410);
+  const layoutB = computeGraphLayout(lockedGraph.nodes, lockedGraph.edges, 680, 410);
+  assert.deepEqual(
+    layoutA.nodes.map(n => [n.id, n.x, n.y]),
+    layoutB.nodes.map(n => [n.id, n.x, n.y]),
+    '星图排布必须完全确定，多次计算坐标一致',
+  );
+  for (const n of layoutA.nodes) {
+    assert.ok(Number.isFinite(n.x) && n.x >= 0 && n.x <= 680, `节点 X 坐标越界: ${n.x}`);
+    assert.ok(Number.isFinite(n.y) && n.y >= 0 && n.y <= 410, `节点 Y 坐标越界: ${n.y}`);
+  }
+  assert.equal(computeGraphLayout([], []).nodes.length, 0);
+  assert.equal(computeGraphLayout([lockedGraph.nodes[0]], []).nodes[0].x, 340);
+
+  // 4) 只读世界书体检与 Token 排行校验
+  const audit = auditWorldbookHealth(gDb.entries, { cardName: '星港测试', heavyConstantTokenThreshold: 800 });
+  assert.equal(audit.totals.totalEntries, gDb.entries.length);
+  assert.ok(audit.totals.constantTokens > 800, '超重常驻编年史应计入常驻蓝灯 Token 开销');
+  assert.equal(audit.tokenRanking[0].title, '漫长编年史', 'Token 排行第一位应是最重的漫长编年史');
+  assert.ok(audit.issues.emptySelectiveKeys.some(r => r.title === '沉钟灯塔'), '绿灯空触发词应检出《沉钟灯塔》');
+  assert.ok(audit.issues.keyCollisions.some(c => c.keyword === '罗兰' && c.count === 2), '触发词撞车应检出两位罗兰');
+  assert.ok(!audit.issues.keyCollisions.some(c => c.keyword === '伊芙'), '同一好感度分层角色组共用关键词不应误报为撞车');
+  assert.ok(audit.issues.heavyConstants.some(r => r.title === '漫长编年史'), '超重常驻蓝灯应检出《漫长编年史》');
+  assert.ok(audit.issues.emptyContents.some(r => r.title === '待补完占位'), '极短占位内容应被检出');
+  const auditMd = formatAuditMarkdown(audit);
+  assert.match(auditMd, /世界书体检与 Token 占用报告/);
+  assert.match(auditMd, /漫长编年史/);
+  assert.match(auditMd, /沉钟灯塔/);
+
+  // 5) 真实《法奥斯学院》卡端到端关系图谱与体检烟测（确保 EJS 路由休眠角色不被误报为绿灯空触发词）
+  if (process.env.WBLP_FAOS_CARD && fs.existsSync(process.env.WBLP_FAOS_CARD)) {
+    const faosCard = JSON.parse(fs.readFileSync(process.env.WBLP_FAOS_CARD, 'utf8'));
+    const rawCb = faosCard?.data?.character_book?.entries || [];
+    const faosNorm = rawCb.map((r, i) => normalizeRawEntry(r, faosCard?.data?.character_book?.name || '法奥斯学院', i)).filter(Boolean);
+    const faosDb = buildLoreDatabase(faosNorm, {}, 'char::faos_insight');
+    const faosGraph = buildLoreRelationGraph(faosDb, { charName: '法奥斯学院' });
+    const faosAudit = auditWorldbookHealth(faosDb.entries, { cardName: '法奥斯学院' });
+    assert.ok(faosGraph.allNodeCount >= 5, '《法奥斯学院》关系图谱应包含主要设定节点');
+    assert.ok(faosAudit.totals.activeTokens > 0, '《法奥斯学院》体检应正常计算 Token');
+    assert.ok(faosAudit.totals.ejsRoutedCount >= 10, '《法奥斯学院》体检应正确识别 EJS 路由休眠角色条目');
+    assert.ok(!faosAudit.issues.emptySelectiveKeys.some(r => r.isEjsRouted), 'EJS 路由条目绝不应误报为绿灯空触发词');
+  }
+
+  // 6) 界面静态契约校验
+  const indexSrc = source('index.js');
+  assert.match(indexSrc, /\['insight',\s*'图谱与体检',\s*'network'\]/, '顶栏应挂载第 4 个「图谱与体检」标签');
+  assert.match(indexSrc, /function renderInsightView\(/, '应提供图谱与体检主渲染函数');
+  assert.match(indexSrc, /openGraph:\s*\(\)\s*=>/, '公开 API 应提供 openGraph()');
+  assert.match(indexSrc, /openAudit:\s*\(\)\s*=>/, '公开 API 应提供 openAudit()');
+  const cssSrc = source('style.css');
+  assert.match(cssSrc, /\.wblp-tabs\s*\{[^}]*repeat\(4,/, 'style.css 顶栏标签网格应适配 4 栏');
+  assert.match(cssSrc, /\.wblp-graph-svg/, 'style.css 应包含星图画布样式');
+  assert.match(cssSrc, /\.wblp-audit-kpis/, 'style.css 应包含体检指标卡样式');
+
+  console.log('PASS: v1.3.0 零 AI 设定关系图谱与世界书体检 / Token 排行全部校验通过。');
 }
